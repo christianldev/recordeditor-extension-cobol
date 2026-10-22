@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import { Buffer } from 'node:buffer';
-import { basename, extname, relative, resolve as resolvePath, sep } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { open as openFile, stat as statFile } from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
 import { parseCopybook } from './copybookParser';
 import { decodeRecord, encodeRecord, replaceRecord, splitRecords, validateRecordValues } from './recordDecoder';
 import { DataEncoding, normalizeDataEncoding } from './dataEncoding';
@@ -162,7 +163,7 @@ async function openStructuredPreviewForFiles(dataUri: vscode.Uri, copybookUri: v
   }
 
   const copybookBytes = await vscode.workspace.fs.readFile(copybookUri);
-  const fields = parseCopybook(decodeCopybookText(copybookBytes));
+  const fields = parseCopybookWithCopies(copybookUri.fsPath, decodeCopybookText(copybookBytes));
   if (!fields.length) {
     vscode.window.showWarningMessage(`El archivo seleccionado como copybook no contiene campos interpretables: ${copybookUri.fsPath}`);
     return;
@@ -394,7 +395,7 @@ async function validateFile(): Promise<void> {
   const copybook = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Seleccionar copybook' });
   if (!copybook?.[0]) return;
   const copybookDocument = await vscode.workspace.openTextDocument(copybook[0]);
-  const fields = parseCopybook(copybookDocument.getText());
+  const fields = parseCopybookWithCopies(copybook[0].fsPath, copybookDocument.getText());
   if (!fields.length) { vscode.window.showWarningMessage('No se encontraron campos elementales compatibles en el copybook.'); return; }
   const recordLength = fields.reduce((max, field) => Math.max(max, field.start + field.length), 0);
   const records = dataDocument.getText().split(/\r?\n/).filter(Boolean);
@@ -447,6 +448,18 @@ async function selectFileUri(placeHolder: string): Promise<vscode.Uri | undefine
 }
 
 function escapeHtml(value: string): string { return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+function parseCopybookWithCopies(copybookPath: string, text: string): ReturnType<typeof parseCopybook> {
+  const folder = dirname(copybookPath);
+  return parseCopybook(text, {
+    copyResolver(copyName) {
+      const name = copyName.replace(/^['"]|['"]$/g, '');
+      const candidates = [name, `${name}.cpy`, `${name}.cbl`, `${name}.cob`, `${name}.copybook`].map(candidate => join(folder, candidate));
+      const file = candidates.find(candidate => existsSync(candidate));
+      return file ? decodeCopybookText(readFileSync(file)) : undefined;
+    }
+  });
+}
 
 function decodeCopybookText(bytes: Uint8Array): string {
   const buffer = Buffer.from(bytes);

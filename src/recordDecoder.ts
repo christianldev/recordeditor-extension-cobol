@@ -83,9 +83,15 @@ export function encodeRecord(record: Uint8Array, fields: CopybookField[], values
 function decodeValue(bytes: Uint8Array, field: CopybookField, encoding: DataEncoding): string {
   if (field.usage === 'COMP-3') return decodePackedDecimal(bytes, field.picture);
   if (field.usage === 'COMP' || field.usage === 'BINARY') return decodeBinaryInteger(bytes, field.picture);
+  if (field.usage === 'COMP-1') return Buffer.from(bytes).readFloatBE(0).toString();
+  if (field.usage === 'COMP-2') return Buffer.from(bytes).readDoubleBE(0).toString();
 
-  const text = decodeText(bytes, encoding);
+  let text = decodeText(bytes, encoding);
   if (encoding === 'binary') return text;
+  if (field.signSeparate && text.length) {
+    const sign = field.signSeparate === 'LEADING' ? text[0] : text[text.length - 1];
+    text = (sign === '-' ? '-' : '') + (field.signSeparate === 'LEADING' ? text.slice(1) : text.slice(0, -1));
+  }
   if (isNumericPicture(field.picture)) return formatDecimal(text.trim(), field.picture);
   return text.replace(/\s+$/g, '');
 }
@@ -93,12 +99,17 @@ function decodeValue(bytes: Uint8Array, field: CopybookField, encoding: DataEnco
 function encodeValue(value: string, field: CopybookField, length: number, encoding: DataEncoding): Uint8Array {
   if (field.usage === 'COMP-3') return encodePackedDecimal(value, field.picture, length);
   if (field.usage === 'COMP' || field.usage === 'BINARY') return encodeBinaryInteger(value, length);
+  if (field.usage === 'COMP-1') { const output = Buffer.alloc(4); output.writeFloatBE(Number(value) || 0, 0); return output; }
+  if (field.usage === 'COMP-2') { const output = Buffer.alloc(8); output.writeDoubleBE(Number(value) || 0, 0); return output; }
   if (encoding === 'binary') return Buffer.from(encodeText(value, encoding)).subarray(0, length);
   const isNumeric = isNumericPicture(field.picture);
   const decimals = decimalPlacesOf(field.picture);
   const normalized = isNumeric ? value.replace('.', '').replace('-', '') : value;
-  const padded = isNumeric ? normalized.padStart(length, '0') : value.padEnd(length, ' ');
-  return Buffer.from(encodeText((value.startsWith('-') && isNumeric ? '-' : '') + padded.slice(-length), encoding)).subarray(0, length);
+  const dataLength = field.signSeparate && isNumeric ? length - 1 : length;
+  const padded = isNumeric ? normalized.padStart(dataLength, '0') : value.padEnd(length, ' ');
+  const sign = value.trim().startsWith('-') ? '-' : '+';
+  const display = field.signSeparate && isNumeric ? (field.signSeparate === 'LEADING' ? sign + padded.slice(-dataLength) : padded.slice(-dataLength) + sign) : (value.startsWith('-') && isNumeric ? '-' : '') + padded.slice(-length);
+  return Buffer.from(encodeText(display, encoding)).subarray(0, length);
 }
 
 function encodePackedDecimal(value: string, picture: string | undefined, length: number): Uint8Array {
