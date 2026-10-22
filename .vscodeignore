@@ -1,0 +1,12 @@
+.vscode/
+src/
+*.ts
+*.js.map
+ATTARJET
+MPJA8020.FITARJET
+AAALAGUIRRE.RUR528.TESTI
+ATPLAZOS
+.gitignore
+tsconfig.json
+node_modules/
+record-editor-ts-ext-*.vsix

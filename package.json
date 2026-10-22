@@ -2,8 +2,8 @@
   "name": "record-editor-ts-ext",
   "displayName": "Record Editor TS",
   "description": "Herramientas de VS Code para inspeccionar y validar ficheros COBOL con copybooks.",
-  "version": "0.1.0",
-  "publisher": "record-editor",
+  "version": "0.2.1",
+  "publisher": "record-editor-pse",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -17,7 +17,7 @@
     "Linters"
   ],
   "activationEvents": [
-    "onLanguage=cobol",
+    "onView:recordEditor.sidebar",
     "onCommand=recordEditor.openPreview",
     "onCommand=recordEditor.openStructuredPreview",
     "onCommand=recordEditor.selectDataEncoding",
@@ -27,14 +27,24 @@
   ],
   "main": "./out/extension.js",
   "contributes": {
-    "languages": [
-      {
-        "id": "cobol",
-        "aliases": ["COBOL", "cobol"],
-        "extensions": [".cbl", ".cob", ".cpy", ".copybook"],
-        "configuration": "./language-configuration.json"
-      }
-    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "recordEditor",
+          "title": "Record Editor",
+          "icon": "$(database)"
+        }
+      ]
+    },
+    "views": {
+      "recordEditor": [
+        {
+          "id": "recordEditor.sidebar",
+          "name": "Record Editor",
+          "type": "webview"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "recordEditor.openPreview",

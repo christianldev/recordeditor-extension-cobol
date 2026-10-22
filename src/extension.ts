@@ -16,12 +16,157 @@ const problemsByFile = new Map<string, Map<string, RecordProblem>>();
 const problemLocations = new Map<string, ProblemLocation>();
 const temporaryFieldIndexes = new Map<string, Map<string, number[]>>();
 
+class RecordEditorViewProvider implements vscode.WebviewViewProvider {
+  private view?: vscode.WebviewView;
+  private dataUri?: vscode.Uri;
+  private copybookUri?: vscode.Uri;
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    view.webview.options = { enableScripts: true };
+    view.webview.html = this.render(view.webview);
+    view.webview.onDidReceiveMessage(async message => {
+      if (message.command === 'selectData') await this.selectData();
+      if (message.command === 'selectCopybook') await this.selectCopybook();
+      if (message.command === 'openPreview') await this.openPreview();
+      if (message.command === 'clear') {
+        this.dataUri = undefined;
+        this.copybookUri = undefined;
+        this.update();
+      }
+    });
+  }
+
+  private async selectData(): Promise<void> {
+    const files = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      openLabel: 'Usar fichero de datos',
+      title: 'Record Editor: seleccionar fichero de datos'
+    });
+    if (files?.[0]) {
+      this.dataUri = files[0];
+      this.update();
+    }
+  }
+
+  private async selectCopybook(): Promise<void> {
+    const files = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      openLabel: 'Usar copybook',
+      title: 'Record Editor: seleccionar copybook',
+      filters: {
+        'Copybooks COBOL': ['cbl', 'cob', 'cpy', 'copybook'],
+        'Todos los archivos': ['*']
+      }
+    });
+    if (files?.[0]) {
+      this.copybookUri = files[0];
+      this.update();
+    }
+  }
+
+  private async openPreview(): Promise<void> {
+    if (!this.dataUri) {
+      vscode.window.showWarningMessage('Selecciona primero el fichero de datos.');
+      return;
+    }
+    if (!this.copybookUri) {
+      vscode.window.showWarningMessage('Selecciona primero el copybook.');
+      return;
+    }
+    await openStructuredPreviewForFiles(this.dataUri, this.copybookUri);
+  }
+
+  private update(): void {
+    if (this.view) this.view.webview.html = this.render(this.view.webview);
+  }
+
+  private render(webview: vscode.Webview): string {
+    const dataName = this.dataUri ? basename(this.dataUri.fsPath) : 'No seleccionado';
+    const copybookName = this.copybookUri ? basename(this.copybookUri.fsPath) : 'No seleccionado';
+    const dataReady = this.dataUri ? 'ready' : '';
+    const copybookReady = this.copybookUri ? 'ready' : '';
+    const dataStatus = this.dataUri ? 'Cargado' : 'Pendiente';
+    const copybookStatus = this.copybookUri ? 'Cargado' : 'Pendiente';
+    const nonce = `${Date.now()}${Math.random().toString(16).slice(2)}`;
+    return `<!doctype html>
+      <html lang="es">
+      <head>
+        <meta charset="UTF-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' ${webview.cspSource}; script-src 'nonce-${nonce}';">
+        <style>
+          * { box-sizing: border-box; }
+          body { margin: 0; padding: 16px 14px 20px; color: var(--vscode-foreground); background: var(--vscode-sideBar-background); font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
+          .brand { display: flex; align-items: center; gap: 9px; margin-bottom: 20px; }
+          .brand-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--vscode-button-foreground); background: var(--vscode-button-background); font-size: 11px; font-weight: 700; letter-spacing: .4px; }
+          .brand-name { font-weight: 700; letter-spacing: .2px; }
+          .eyebrow { margin: 0 0 5px; color: var(--vscode-textLink-foreground); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .7px; }
+          h2 { margin: 0; font-size: 19px; line-height: 1.25; }
+          .intro { margin: 8px 0 18px; color: var(--vscode-descriptionForeground); line-height: 1.45; }
+          .steps { display: flex; align-items: center; gap: 6px; margin: 0 0 16px; color: var(--vscode-descriptionForeground); font-size: 11px; }
+          .step { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+          .step-number { display: grid; place-items: center; width: 18px; height: 18px; border: 1px solid var(--vscode-input-border); border-radius: 50%; font-size: 10px; }
+          .step-line { flex: 1; height: 1px; background: var(--vscode-panel-border); }
+          .card { margin: 10px 0; padding: 11px; border: 1px solid var(--vscode-panel-border); border-radius: 7px; background: color-mix(in srgb, var(--vscode-editor-background) 38%, transparent); }
+          .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+          .card-title { display: flex; align-items: center; gap: 7px; font-weight: 600; }
+          .card-icon { color: var(--vscode-textLink-foreground); font-size: 15px; }
+          .badge { padding: 2px 6px; border-radius: 10px; color: var(--vscode-descriptionForeground); background: var(--vscode-badge-background); font-size: 10px; }
+          .badge.ready { color: var(--vscode-testing-iconPassed); }
+          .file { display: block; margin: 9px 0; padding: 7px 8px; border-radius: 4px; color: var(--vscode-descriptionForeground); background: var(--vscode-input-background); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+          .file.ready { color: var(--vscode-foreground); }
+          button { width: 100%; margin: 4px 0 0; padding: 8px 10px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; color: var(--vscode-button-foreground); background: var(--vscode-button-background); cursor: pointer; text-align: center; font-family: inherit; font-size: inherit; }
+          button:hover { background: var(--vscode-button-hoverBackground); }
+          button.secondary { color: var(--vscode-foreground); background: var(--vscode-input-background); border-color: var(--vscode-input-border); }
+          button.secondary:hover { background: var(--vscode-list-hoverBackground); }
+          .actions { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--vscode-panel-border); }
+          .primary { padding: 10px; font-weight: 600; }
+          .hint { margin: 12px 2px 0; color: var(--vscode-descriptionForeground); font-size: 11px; line-height: 1.4; }
+          #clear { font-size: 0; }
+          #clear::after { content: 'Limpiar seleccion'; font-size: var(--vscode-font-size); }
+        </style>
+      </head>
+      <body>
+        <div class="brand"><span class="brand-mark">RE</span><span class="brand-name">Record Editor</span></div>
+        <p class="eyebrow">Vista interpretada</p>
+        <h2>Analiza tus registros COBOL</h2>
+        <p class="intro">Carga los dos archivos para visualizar, validar y editar los campos del registro.</p>
+        <div class="steps"><span class="step"><span class="step-number">1</span> Datos</span><span class="step-line"></span><span class="step"><span class="step-number">2</span> Copybook</span><span class="step-line"></span><span class="step"><span class="step-number">3</span> Vista</span></div>
+        <div class="card">
+          <div class="card-head"><span class="card-title"><span class="card-icon">▣</span> Fichero de datos</span><span class="badge ${dataReady}">${dataStatus}</span></div>
+          <span class="file ${dataReady}" title="${escapeHtml(this.dataUri?.fsPath ?? '')}">${escapeHtml(dataName)}</span>
+          <button class="secondary" id="data">Elegir fichero de datos</button>
+        </div>
+        <div class="card">
+          <div class="card-head"><span class="card-title"><span class="card-icon">◇</span> Copybook</span><span class="badge ${copybookReady}">${copybookStatus}</span></div>
+          <span class="file ${copybookReady}" title="${escapeHtml(this.copybookUri?.fsPath ?? '')}">${escapeHtml(copybookName)}</span>
+          <button class="secondary" id="copybook">Elegir copybook</button>
+        </div>
+        <div class="actions">
+          <button class="primary" id="open">Abrir vista interpretada</button>
+          <button class="secondary" id="clear">$(clear-all) Limpiar selección</button>
+          <p class="hint">Puedes cambiar cualquiera de los archivos sin cerrar la vista lateral.</p>
+        </div>
+        <script nonce="${nonce}">
+          const vscode = acquireVsCodeApi();
+          document.getElementById('data').addEventListener('click', () => vscode.postMessage({ command: 'selectData' }));
+          document.getElementById('copybook').addEventListener('click', () => vscode.postMessage({ command: 'selectCopybook' }));
+          document.getElementById('open').addEventListener('click', () => vscode.postMessage({ command: 'openPreview' }));
+          document.getElementById('clear').addEventListener('click', () => vscode.postMessage({ command: 'clear' }));
+        </script>
+      </body>
+      </html>`;
+  }
+}
+
 interface DiskSearchResult { row: number; values: string[]; }
 
 export function activate(context: vscode.ExtensionContext): void {
   validationDiagnostics = vscode.languages.createDiagnosticCollection('record-editor');
+  const sidebarProvider = new RecordEditorViewProvider();
   context.subscriptions.push(
     validationDiagnostics,
+    vscode.window.registerWebviewViewProvider('recordEditor.sidebar', sidebarProvider),
     vscode.commands.registerCommand('recordEditor.openPreview', openPreview),
     vscode.commands.registerCommand('recordEditor.openStructuredPreview', openStructuredPreview),
     vscode.commands.registerCommand('recordEditor.selectDataEncoding', selectDataEncoding),
@@ -166,16 +311,21 @@ async function openStructuredPreviewForFiles(dataUri: vscode.Uri, copybookUri: v
   }
 
   const copybookBytes = await vscode.workspace.fs.readFile(copybookUri);
-  const fields = parseCopybookWithCopies(copybookUri.fsPath, decodeCopybookText(copybookBytes));
-  if (!fields.length) {
+  const parsedFields = parseCopybookWithCopies(copybookUri.fsPath, decodeCopybookText(copybookBytes));
+  if (!parsedFields.length) {
     vscode.window.showWarningMessage(`El archivo seleccionado como copybook no contiene campos interpretables: ${copybookUri.fsPath}`);
     return;
   }
 
-  const recordLength = fields.reduce((max, field) => Math.max(max, field.start + field.length), 0);
+  const copybookRecordLength = parsedFields.reduce((max, field) => Math.max(max, field.start + field.length), 0);
   const maxRecords = vscode.workspace.getConfiguration('recordEditor').get<number>('preview.maxRecords', 20);
   const fileInfo = await statFile(dataUri.fsPath);
-  const delimiterLength = await detectRecordDelimiter(dataUri.fsPath, recordLength);
+  const layout = await detectRecordLayout(dataUri.fsPath, copybookRecordLength);
+  const recordLength = layout.recordLength;
+  const delimiterLength = layout.delimiterLength;
+  const fields = parsedFields
+    .filter(field => field.start < recordLength)
+    .map(field => ({ ...field, length: Math.min(field.length, recordLength - field.start) }));
   const totalRecords = Math.floor(fileInfo.size / (recordLength + delimiterLength));
   const initialStart = location ? Math.floor(location.row / maxRecords) * maxRecords : 0;
   const records = await readRecordPage(dataUri.fsPath, recordLength, initialStart, maxRecords);
@@ -314,6 +464,31 @@ async function searchRecordsOnDisk(filePath: string, fields: ReturnType<typeof p
     await handle.close();
   }
   return matches;
+}
+
+async function detectRecordLayout(filePath: string, copybookRecordLength: number): Promise<{ recordLength: number; delimiterLength: number }> {
+  const handle = await openFile(filePath, 'r');
+  try {
+    const sample = Buffer.alloc(Math.min(1024 * 1024, Math.max(64 * 1024, copybookRecordLength + 2)));
+    const result = await handle.read(sample, 0, sample.length, 0);
+    const bytes = sample.subarray(0, result.bytesRead);
+    const firstLf = bytes.indexOf(0x0a);
+    if (firstLf > 0) {
+      const delimiterLength = bytes[firstLf - 1] === 0x0d ? 2 : 1;
+      const firstRecordLength = firstLf - (delimiterLength - 1);
+      const secondStart = firstLf + 1;
+      const secondLf = bytes.indexOf(0x0a, secondStart);
+      if (secondLf > secondStart) {
+        const secondRecordLength = secondLf - secondStart - (bytes[secondLf - 1] === 0x0d ? 1 : 0);
+        if (firstRecordLength === secondRecordLength && firstRecordLength > 0) {
+          return { recordLength: firstRecordLength, delimiterLength };
+        }
+      }
+    }
+    return { recordLength: copybookRecordLength, delimiterLength: 0 };
+  } finally {
+    await handle.close();
+  }
 }
 
 async function detectRecordDelimiter(filePath: string, recordLength: number): Promise<number> {

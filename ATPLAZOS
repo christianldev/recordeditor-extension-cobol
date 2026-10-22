@@ -1,0 +1,94 @@
+      * -------------------------------------------------------------*
+      *                                                              *
+      * ESTA COPY CORRESPONDE A LA RUTINA QUE CALCULA EL PLAN DE     *
+      * FINANCIACION DE UNA COMPRA EN CUOTAS. (ATR522) Y ATR524      *
+      * A PARTIR DEL NUMERO DE CUOTAS SE OBTIENE EL IMPORTE DE LA    *
+      * CUOTA.                                                       *
+      *                                                              *
+      * ------------------------------------------------------------ *
+      * V72001 31/05/2016  SE INCORPORAN CAMPOS DE                   *
+      *                    TASA MAXIMA CONVENCIONAL                  *
+      *--------------------------------------------------------------*
+      * V81001: 18/10/2021 SE INCORPORA EL CAMPO                     *
+      *         ATPLAZOS-NUMSOLICITUD                                *
+      * ------------------------------------------------------------ *
+      * V81002: 07/02/2022 SE INCORPORA LA TABLA PLANPAGOS           *
+      * ------------------------------------------------------------ *
+      * COPY  ATPLAZOS                                               *
+      * LONG: 5611                                                   *
+      * -------------------------------------------------------------*
+
+       05  ATPLAZOS.
+           10  ATPLAZOS-ENTRADA.
+               15  ATPLAZOS-CODENT             PIC  X(04).
+               15  ATPLAZOS-CODTIPC            PIC  X(04).
+               15  ATPLAZOS-CLAVE-DET.
+                   20  ATPLAZOS-CENTALTA       PIC  X(04).
+                   20  ATPLAZOS-CUENTA         PIC  X(12).
+                   20  ATPLAZOS-NUMOPECUO      PIC  9(06).
+                   20  ATPLAZOS-NUMFINAN       PIC  9(03).
+                   20  ATPLAZOS-CODENTUMO      PIC  X(04).
+                   20  ATPLAZOS-CODOFIUMO      PIC  X(04).
+                   20  ATPLAZOS-USUARIOUMO     PIC  X(08).
+                   20  ATPLAZOS-CODTERMUMO     PIC  X(08).
+      *VALORES DEL CAMPOS IND-SIM-CON:
+      *C -> CONFIRMACION
+      *S -> SIMULACION
+      *I -> CANALES INTERNOS
+               15  ATPLAZOS-IND-SIM-CON        PIC  X(01).
+               15  ATPLAZOS-CODPROCESO         PIC  9(02).
+               15  ATPLAZOS-CODGRUPO           PIC  9(02).
+               15  ATPLAZOS-FECALTA            PIC  X(10).
+               15  ATPLAZOS-MES-CAREN          PIC  9(02).
+               15  ATPLAZOS-NUMMESFIN          PIC  X(12).
+               15  ATPLAZOS-NUM-MES REDEFINES ATPLAZOS-NUMMESFIN.
+                   20  ATPLAZOS-MESES-FIN OCCURS 12 PIC X(01).
+               15  ATPLAZOS-IMPORTE            PIC S9(15)V99.
+               15  ATPLAZOS-CLAMON             PIC  9(03).
+               15  ATPLAZOS-NUM-PLAZOS         PIC  9(09).
+               15  ATPLAZOS-CUO-ACTUAL         PIC  9(09).
+               15  ATPLAZOS-TIPO-INT           PIC  9(03)V9999.
+               15  ATPLAZOS-SESION             PIC  9(15).
+               15  ATPLAZOS-HORA               PIC  X(08).
+               15  ATPLAZOS-ESTCONT            PIC  9(01).
+               15  ATPLAZOS-FECLIQ             PIC  X(10).
+               15  ATPLAZOS-INDTRARED          PIC  X(01).
+V71001         15  ATPLAZOS-FECFAC             PIC  X(10).
+V72001         15  ATPLAZOS-INDCTAEMP          PIC  9(01).
+V72001         15  ATPLAZOS-TIPOCALCU          PIC  X(08).
+V72001         15  ATPLAZOS-TIPOLIN            PIC  X(04).
+V81001         15  ATPLAZOS-NUMSOLICITUD       PIC  X(12). 
+           10  ATPLAZOS-SALIDA.
+               15  ATPLAZOS-DATOS-SAL.
+                   20  ATPLAZOS-IMP-CUO        PIC S9(15)V99.
+                   20  ATPLAZOS-INT-CUO        PIC S9(15)V99.
+                   20  ATPLAZOS-INT-DEU-CUO    PIC S9(15)V99.
+                   20  ATPLAZOS-CAP-CUO        PIC S9(15)V99.
+                   20  ATPLAZOS-SUM-INT        PIC S9(15)V99.
+                   20  ATPLAZOS-INT-1-CUOTA    PIC S9(15)V99.
+                   20  ATPLAZOS-FECPROCUO-1    PIC X(10).
+V81001             20  ATPLAZOS-INT-CAREN      PIC S9(15)V99.  
+V81002             20  ATPLAZOS-T-PLANPAGOS.
+V81003*V81002                25 ATPLAZOS-TAB-PLANPAGOS      OCCURS 60.
+V81003                25 ATPLAZOS-TAB-PLANPAGOS      OCCURS 240.
+V81002                   30 ATPLAZOS-T-NUMCUOTA     PIC 9(09).
+V81002                   30 ATPLAZOS-T-FECPROCUO    PIC X(10).
+V81002                   30 ATPLAZOS-T-IMPCUOTA     PIC 9(15)V99.
+V81002                   30 ATPLAZOS-T-IMPCAPITAL   PIC 9(15)V99.
+V81002                   30 ATPLAZOS-T-IMPINTERESES PIC 9(15)V99.
+V81002                   30 ATPLAZOS-T-IMPCAPPEND   PIC 9(15)V99.
+               15  ATPLAZOS-COD-RETORNO        PIC  X(02).
+                   88  ATPLAZOS-RET-OK           VALUE '00'.
+                   88  ATPLAZOS-RET-NOOK         VALUE '10'.
+                   88  ATPLAZOS-RET-BD           VALUE '20'.
+               15  ATPLAZOS-AREA-ERROR.
+                   20  ATPLAZOS-NOM-RUTINA     PIC X(08).
+                   20  ATPLAZOS-MSJERROR       PIC X(51).
+                   20  ATPLAZOS-ERROR-BD  REDEFINES  ATPLAZOS-MSJERROR.
+                       25  ATPLAZOS-NOM-TABLA  PIC X(10).
+                       25  ATPLAZOS-OPERACION  PIC X(20).
+                       25  ATPLAZOS-COD-ERROR.
+                           30  FILLER          PIC X(10).
+                           30  ATPLAZOS-SQLCODE PIC S9(10) SIGN IS
+                                                    LEADING SEPARATE.
+
