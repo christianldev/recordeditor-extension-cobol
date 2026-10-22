@@ -1,0 +1,87 @@
+{
+  "name": "record-editor-ts-ext",
+  "displayName": "Record Editor TS",
+  "description": "Herramientas de VS Code para inspeccionar y validar ficheros COBOL con copybooks.",
+  "version": "0.1.0",
+  "publisher": "record-editor",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://example.invalid/record-editor-ts-ext"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Linters"
+  ],
+  "activationEvents": [
+    "onLanguage=cobol",
+    "onCommand=recordEditor.openPreview",
+    "onCommand=recordEditor.openStructuredPreview",
+    "onCommand=recordEditor.validateFile",
+    "onCommand=recordEditor.scanCharacters"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "cobol",
+        "aliases": ["COBOL", "cobol"],
+        "extensions": [".cbl", ".cob", ".cpy", ".copybook"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "recordEditor.openPreview",
+        "title": "Record Editor: Inspeccionar fichero en bruto",
+        "category": "Record Editor"
+      },
+      {
+        "command": "recordEditor.openStructuredPreview",
+        "title": "Record Editor: Abrir preview interpretada con copybook",
+        "category": "Record Editor"
+      },
+      {
+        "command": "recordEditor.validateFile",
+        "title": "Record Editor: Validar fichero con copybook",
+        "category": "Record Editor"
+      },
+      {
+        "command": "recordEditor.scanCharacters",
+        "title": "Record Editor: Revisar caracteres especiales",
+        "category": "Record Editor"
+      }
+    ],
+    "configuration": {
+      "title": "Record Editor",
+      "properties": {
+        "recordEditor.defaultEncoding": {
+          "type": "string",
+          "default": "utf8",
+          "description": "Codificación usada para leer ficheros cuando VS Code no la proporciona."
+        },
+        "recordEditor.preview.maxRecords": {
+          "type": "number",
+          "default": 20,
+          "minimum": 1,
+          "description": "Número máximo de registros mostrados en la preview."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "check": "tsc --noEmit -p ./",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0",
+    "@vscode/vsce": "^2.26.0"
+  }
+}
