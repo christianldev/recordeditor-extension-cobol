@@ -1,9 +1,10 @@
 import * as vscode from 'vscode';
 import { Buffer } from 'node:buffer';
-import { basename, relative, resolve as resolvePath, sep } from 'node:path';
+import { basename, extname, relative, resolve as resolvePath, sep } from 'node:path';
 import { open as openFile, stat as statFile } from 'node:fs/promises';
 import { parseCopybook } from './copybookParser';
 import { decodeRecord, encodeRecord, replaceRecord, splitRecords, validateRecordValues } from './recordDecoder';
+import { DataEncoding, normalizeDataEncoding } from './dataEncoding';
 
 type ProblemSeverity = 'error' | 'warning';
 interface RecordProblem { row: number; field: string; fieldIndex: number; message: string; severity: ProblemSeverity; }
@@ -19,6 +20,7 @@ export function activate(context: vscode.ExtensionContext): void {
     validationDiagnostics,
     vscode.commands.registerCommand('recordEditor.openPreview', openPreview),
     vscode.commands.registerCommand('recordEditor.openStructuredPreview', openStructuredPreview),
+    vscode.commands.registerCommand('recordEditor.selectDataEncoding', selectDataEncoding),
     vscode.commands.registerCommand('recordEditor.openProblemLocation', openProblemLocation),
     vscode.commands.registerCommand('recordEditor.associateCopybook', associateCopybook),
     vscode.commands.registerCommand('recordEditor.validateFile', validateFile),
@@ -39,6 +41,25 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] })
   );
+}
+
+function currentDataEncoding(): DataEncoding {
+  return normalizeDataEncoding(vscode.workspace.getConfiguration('recordEditor').get<string>('dataEncoding', 'windows1252'));
+}
+
+async function selectDataEncoding(): Promise<void> {
+  const options: Array<vscode.QuickPickItem & { value: DataEncoding }> = [
+    { label: 'UTF-8', description: 'Archivos Unicode UTF-8', value: 'utf8' },
+    { label: 'Windows-1252', description: 'ANSI occidental / archivos Windows', value: 'windows1252' },
+    { label: 'ASCII', description: 'Solo caracteres ASCII de 7 bits', value: 'ascii' },
+    { label: 'EBCDIC (IBM-037)', description: 'Mainframe COBOL, Latin-1 estadounidense', value: 'ebcdic-cp037' },
+    { label: 'Binario / hexadecimal', description: 'Muestra los campos DISPLAY como bytes hexadecimales', value: 'binary' }
+  ];
+  const selected = await vscode.window.showQuickPick(options, { title: 'Codificacion de datos Record Editor', placeHolder: 'Selecciona como interpretar los campos DISPLAY' });
+  if (!selected) return;
+  const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  await vscode.workspace.getConfiguration('recordEditor').update('dataEncoding', selected.value, target);
+  vscode.window.showInformationMessage(`Codificacion seleccionada: ${selected.label}. Vuelve a abrir la vista interpretada.`);
 }
 
 async function associateCopybook(): Promise<void> {
@@ -81,7 +102,12 @@ async function chooseCopybook(dataUri: vscode.Uri): Promise<vscode.Uri | undefin
 }
 
 async function findCopybooks(dataUri: vscode.Uri): Promise<vscode.Uri[]> {
-  const files = await vscode.workspace.findFiles('**/*.{cbl,cob,cpy,copybook}', '**/{node_modules,out,dist}/**');
+  const exclude = '**/{node_modules,out,dist,.git}/**';
+  const [knownCopybooks, extensionlessFiles] = await Promise.all([
+    vscode.workspace.findFiles('**/*.{cbl,cob,cpy,copybook}', exclude),
+    vscode.workspace.findFiles('**/*', exclude, 1000)
+  ]);
+  const files = [...new Map([...knownCopybooks, ...extensionlessFiles.filter(uri => !extname(uri.fsPath) && uri.fsPath.toLowerCase() !== dataUri.fsPath.toLowerCase())].map(uri => [uri.toString(), uri])).values()];
   const dataBase = basename(dataUri.fsPath).toLowerCase();
   return files.sort((left, right) => copybookScore(right, dataBase, dataUri) - copybookScore(left, dataBase, dataUri)).slice(0, 30);
 }
@@ -97,7 +123,7 @@ function copybookScore(uri: vscode.Uri, dataBase: string, dataUri: vscode.Uri): 
 }
 
 async function manualCopybookSelection(): Promise<vscode.Uri | undefined> {
-  const files = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Usar este copybook', title: 'Selecciona el COPYBOOK COBOL', filters: { 'Copybooks COBOL': ['cbl', 'cob', 'cpy', 'copybook'], 'Todos los archivos': ['*'] } });
+  const files = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Usar este copybook', title: 'Selecciona el COPYBOOK COBOL (puede no tener extensión)', filters: { 'Todos los archivos (incluye copybooks sin extensión)': ['*'], 'Copybooks con extensión': ['cbl', 'cob', 'cpy', 'copybook'] } });
   return files?.[0];
 }
 
@@ -129,6 +155,7 @@ async function openProblemLocation(location: ProblemLocation): Promise<void> {
 
 async function openStructuredPreviewForFiles(dataUri: vscode.Uri, copybookUri: vscode.Uri, location?: ProblemLocation): Promise<void> {
   const copybook = [copybookUri];
+  const dataEncoding = currentDataEncoding();
   if (copybookUri.fsPath.toLowerCase() === dataUri.fsPath.toLowerCase()) {
     vscode.window.showWarningMessage('Seleccionaste el fichero de datos como copybook. Selecciona un archivo .cbl, .cpy o .copybook.');
     return;
@@ -148,19 +175,19 @@ async function openStructuredPreviewForFiles(dataUri: vscode.Uri, copybookUri: v
   const totalRecords = Math.floor(fileInfo.size / (recordLength + delimiterLength));
   const initialStart = location ? Math.floor(location.row / maxRecords) * maxRecords : 0;
   const records = await readRecordPage(dataUri.fsPath, recordLength, initialStart, maxRecords);
-  const decoded = records.map(record => decodeRecord(record, fields));
+  const decoded = records.map(record => decodeRecord(record, fields, dataEncoding));
   const panel = vscode.window.createWebviewPanel('recordEditorStructuredPreview', 'Record Editor: Datos interpretados', vscode.ViewColumn.Beside, { enableScripts: true });
   const headers = decoded[0]?.map(value => `<th>${escapeHtml(value.field)}</th>`).join('') ?? '';
   panel.webview.html = `<!doctype html><html><body><h2>Datos interpretados</h2><p>Fichero: ${escapeHtml(dataUri.fsPath)} | Copybook: ${escapeHtml(copybook[0].fsPath)} | Longitud: ${recordLength}</p><button id="validate">Validar cambios</button><button id="save">Guardar cambios</button><span id="status"></span><div id="issues"></div><table border="1" cellpadding="5"><thead><tr><th>#</th>${headers}</tr></thead><tbody>${decoded.map((row, index) => `<tr data-row="${index}"><td>${index + 1}</td>${row.map(value => `<td title="${escapeHtml(value.usage)}"><input value="${escapeHtml(value.value)}"></td>`).join('')}</tr>`).join('') || '<tr><td>No se encontraron registros.</td></tr>'}</tbody></table><script>const vscode=acquireVsCodeApi();const dirty=new Set();const collect=()=>[...dirty].map(index=>{const row=document.querySelector('tr[data-row="'+index+'"]');return {row:index,values:[...row.querySelectorAll('input')].map(input=>input.value)};});document.querySelectorAll('tr[data-row]').forEach(row=>row.querySelectorAll('input').forEach(input=>input.addEventListener('input',()=>{dirty.add(Number(row.dataset.row));row.style.background='#493c16';document.getElementById('status').textContent=' Cambios pendientes: '+dirty.size;})));document.getElementById('validate').addEventListener('click',()=>{const records=collect();if(records.length)vscode.postMessage({command:'validateRecords',records});});document.getElementById('save').addEventListener('click',()=>{const records=collect();if(records.length)vscode.postMessage({command:'saveRecords',records});});window.addEventListener('message',event=>{document.getElementById('issues').innerHTML=event.data.issues?.length?'<ul>'+event.data.issues.map(issue=>'<li>Registro '+(issue.row+1)+', '+issue.field+': '+issue.message+'</li>').join('')+'</ul>':'<p>Validación correcta.</p>';});</script></body></html>`;
   panel.webview.html = renderStructuredPanel(dataUri.fsPath, copybook[0].fsPath, recordLength, headers, decoded);
   panel.webview.html = renderStructuredPanelV2(dataUri.fsPath, copybook[0].fsPath, recordLength, decoded, fields, maxRecords);
   panel.webview.html = renderStructuredPanelV3(dataUri.fsPath, copybook[0].fsPath, recordLength, decoded, fields, maxRecords, totalRecords);
-  panel.webview.html = renderStructuredPanelV4(dataUri.fsPath, copybookUri.fsPath, recordLength, decoded, fields, maxRecords, totalRecords, initialStart, location?.fieldIndex, location?.row);
+  panel.webview.html = renderStructuredPanelV4(dataUri.fsPath, `${copybookUri.fsPath} | Codificacion: ${dataEncoding}`, recordLength, decoded, fields, maxRecords, totalRecords, initialStart, location?.fieldIndex, location?.row);
   panel.webview.onDidReceiveMessage(async message => {
     if (message.command === 'loadPage') {
       try {
         const pageRecords = await readRecordPage(dataUri.fsPath, recordLength, Number(message.start), Number(message.count));
-        panel.webview.postMessage({ command: 'pageData', start: Number(message.start), rows: pageRecords.map(record => decodeRecord(record, fields)) });
+        panel.webview.postMessage({ command: 'pageData', start: Number(message.start), rows: pageRecords.map(record => decodeRecord(record, fields, dataEncoding)) });
       } catch (error) {
         vscode.window.showErrorMessage(`No se pudo cargar la página: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -170,7 +197,7 @@ async function openStructuredPreviewForFiles(dataUri: vscode.Uri, copybookUri: v
     try {
       const issues: RecordProblem[] = [];
       for (const change of message.records) {
-        for (const issue of validateRecordValues(fields, change.values)) {
+        for (const issue of validateRecordValues(fields, change.values, dataEncoding)) {
           const fieldIndex = fieldIndexForName(fields, issue.field);
           issues.push({ row: Number(change.row), field: issue.field, fieldIndex, message: issue.message, severity: issue.severity ?? 'error' });
         }
@@ -188,7 +215,7 @@ async function openStructuredPreviewForFiles(dataUri: vscode.Uri, copybookUri: v
       for (const change of message.records) {
         const row = Number(change.row);
         if (!current[row]) throw new Error(`Registro ${row + 1} no encontrado.`);
-        const edited = encodeRecord(current[row], fields, change.values);
+        const edited = encodeRecord(current[row], fields, change.values, dataEncoding);
         output = replaceRecord(output, recordLength, row, edited);
       }
       await vscode.workspace.fs.writeFile(vscode.Uri.file(`${dataUri.fsPath}.bak`), original);
@@ -374,8 +401,8 @@ async function validateFile(): Promise<void> {
   const issues: RecordProblem[] = [];
   records.forEach((record, row) => {
     const bytes = Buffer.from(record.padEnd(recordLength, ' '), 'latin1').subarray(0, recordLength);
-    const values = decodeRecord(bytes, fields).map(value => value.value);
-    for (const issue of validateRecordValues(fields, values)) {
+    const values = decodeRecord(bytes, fields, currentDataEncoding()).map(value => value.value);
+    for (const issue of validateRecordValues(fields, values, currentDataEncoding())) {
       issues.push({ row, field: issue.field, fieldIndex: fieldIndexForName(fields, issue.field), message: issue.message, severity: issue.severity ?? 'error' });
     }
     if (record.length < recordLength) issues.push({ row, field: 'REGISTRO', fieldIndex: 0, message: `registro mas corto que la longitud esperada (${recordLength})`, severity: 'warning' });

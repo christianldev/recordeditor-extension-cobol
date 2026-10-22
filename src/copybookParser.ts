@@ -52,7 +52,9 @@ function parseNodes(text: string): CopybookNode[] {
   const stack: CopybookNode[] = [];
 
   text.split(/\r?\n/).forEach((rawLine, index) => {
-    let line = stripComment(rawLine).replace(/^\s*\d{6}(?=\s)/, '');
+    let line = stripComment(rawLine)
+      .replace(/^\s*\d{6}(?=\s)/, '')
+      .replace(/^\s*[A-Z]\d{5}(?=\s+\d{1,2}\s)/i, '');
     if (line.trimStart().startsWith('*')) return;
     const match = line.match(/^\s*(\d{1,2})\s+([A-Z0-9-]+)(.*)$/i);
     if (!match) return;

@@ -20,6 +20,7 @@
     "onLanguage=cobol",
     "onCommand=recordEditor.openPreview",
     "onCommand=recordEditor.openStructuredPreview",
+    "onCommand=recordEditor.selectDataEncoding",
     "onCommand=recordEditor.openProblemLocation",
     "onCommand=recordEditor.validateFile",
     "onCommand=recordEditor.scanCharacters"
@@ -43,6 +44,11 @@
       {
         "command": "recordEditor.openStructuredPreview",
         "title": "Record Editor: Abrir preview interpretada con copybook",
+        "category": "Record Editor"
+      },
+      {
+        "command": "recordEditor.selectDataEncoding",
+        "title": "Record Editor: Seleccionar codificacion de datos",
         "category": "Record Editor"
       },
       {
@@ -73,6 +79,13 @@
           "type": "string",
           "default": "utf8",
           "description": "Codificación usada para leer ficheros cuando VS Code no la proporciona."
+        },
+        "recordEditor.dataEncoding": {
+          "type": "string",
+          "default": "windows1252",
+          "enum": ["utf8", "windows1252", "ascii", "ebcdic-cp037", "binary"],
+          "enumDescriptions": ["UTF-8", "Windows-1252", "ASCII de 7 bits", "EBCDIC IBM-037", "Valores hexadecimales sin conversion de texto"],
+          "description": "Codificacion usada para interpretar y guardar campos DISPLAY de los ficheros de datos."
         },
         "recordEditor.preview.maxRecords": {
           "type": "number",

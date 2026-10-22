@@ -1,0 +1,102 @@
+      *--------------------------------------------------------------*
+      * ESTA COPY CORRESPONDE A LA TABLA TARJETAS                    *
+      * DE LA BASE DE DATOS DE TITULARES                             *
+      * COPY ATTARJET.                                               *
+      *                                                              *
+      * CODENT       = CODIGO ENTIDAD                                *
+      * CODMAR       = CODIGO MARCA DE TARJETA                       *
+      * INDTIPT      = INDICADOR DE TIPO DE TARJETA                  *
+      * CENTALTA     = CENTRO DE ALTA CUENTA TARJETA                 *
+      * CUENTA       = CUENTA TARJETA                                *
+      * NUMPLASTICO  = NUMERO DE PLASTICO                            *
+      * CALPART      = CALIDAD DE PARTICIPACION.IDENTIF DEL CLIENTE  *
+      * ORDPART      = ORDEN DE PARTICIPACION                        *
+      * TIPBON       = TIPO DE BONIFICACION                          *
+      * PAN          = PAN DE LA TARJETA                             *
+      * PANANT       = PAN ANTERIOR                                  *
+      * FECALTA      = FECHA DE ALTA DE LA TARJETA                   *
+      * FECULTUSO    = FECHA DE LA ULTIMA UTILIZACION DE LA TARJETA  *
+      * INDSITTAR    = INDICADOR DE SITUACION                        *
+      * INDULTTAR    = INDICADOR DE ULTIMA TARJETA                   *
+      * INDNOREN     = INDICADOR DE NO RENOVACION                    *
+      *                0 --> SI RENOVAR                              *
+      *                1 --> NO RENOVER                              *
+      * CODBLQ       = CODIGO DE BLOQUEO                             *
+      * FECULTBLQ    = FECHA DE ULTIMO BLOQUEO                       *
+      * TEXBLQ       = COMENTARIO DE BLOQUEO                         *
+      * FECBAJA      = FECHA DE BAJA                                 *
+      * MOTBAJA      = MOTIVO DE BAJA                                *
+      * FECCADTAR    = FECHA DE CADUCIDAD DE LA TARJETA              *
+      * FECCADTARANT = FECHA DE CADUCIDAD DE LA TARJETA ANTERIOR     *
+      * FECCOBCUO    = FECHA DE COBRO DE CUOTA DE TARJETA            *
+      * OFFSET1      = OFFSET 1 DEL PIN                              *
+      * INDTARPROV   = INDICADOR DE TARJETA PROVISIONAL              *
+      * INDTAREMV    = INDICADOR DE TARJETA EMV                      *
+      * HORBLQ       = HORA DE BLOQUEO                               *
+      * CODENTUMO    = CODIGO ENTIDAD ULTIMA MODIFICACION            *
+      * CODOFIUMO    = OFICINA ULTIMA MODIFICACION                   *
+      * USUARIOUMO   = USUARIO ULTIMA MODIFICACION                   *
+      * CODTERMUMO   = TERMINAL ULTIMA MODIFICACION                  *
+      * CONTCUR      = CONTROL DE CONCURRENCIA                       *
+      *                                                              *
+V61001* INCLUSION DEL CAMPO HORA DE BLOQUEO (HORBLQ)                 *
+      *--------------------------------------------------------------*
+
+           05  ATTARJET.
+               10 W09CODENT            PIC X(4).
+               10 W09CODMAR            PIC S9(2)V USAGE COMP-3.
+               10 W09INDTIPT           PIC S9(2)V USAGE COMP-3.
+               10 W09CENTALTA          PIC X(4).
+               10 W09CUENTA            PIC X(12).
+               10 W09NUMBENCTA         PIC S9(5)V USAGE COMP-3.
+               10 W09NUMPLASTICO       PIC S9(12)V USAGE COMP-3.
+               10 W09TIPBON            PIC X(6).
+               10 W09PAN               PIC X(22).
+               10 W09PANANT            PIC X(22).
+               10 W09FECALTA           PIC X(10).
+               10 W09FECULTUSO         PIC X(10).
+               10 W09INDSITTAR         PIC S9(2)V USAGE COMP-3.
+               10 W09INDULTTAR         PIC X(2).
+               10 W09INDNOREN          PIC S9(1)V USAGE COMP-3.
+               10 W09CODBLQ            PIC S9(2)V USAGE COMP-3.
+               10 W09FECULTBLQ         PIC X(10).
+               10 W09TEXBLQ            PIC X(30).
+               10 W09FECBAJA           PIC X(10).
+               10 W09MOTBAJA           PIC X(2).
+               10 W09FECCADTAR         PIC S9(6)V USAGE COMP-3.
+               10 W09FECCADTARANT      PIC S9(6)V USAGE COMP-3.
+               10 W09FECCOBCUO         PIC S9(6)V USAGE COMP-3.
+               10 W09OFFSET1           PIC S9(4)V USAGE COMP-3.
+               10 W09OFFSET2           PIC S9(4)V USAGE COMP-3.
+               10 W09PVV1              PIC X(4).
+               10 W09PVV2              PIC X(4).
+               10 W09CODCLAVE          PIC X(3).
+               10 W09CODCLVANT         PIC X(3).
+               10 W09NUMACT1           PIC S9(1)V USAGE COMP-3.
+               10 W09NUMACT2           PIC S9(1)V USAGE COMP-3.
+               10 W09NUMANT1           PIC S9(1)V USAGE COMP-3.
+               10 W09NUMANT2           PIC S9(1)V USAGE COMP-3.
+               10 W09INDCAMLIM         PIC X(1).
+               10 W09INDACTLIM         PIC X(1).
+               10 W09INDRESACT         PIC X(1).
+               10 W09INDRESCOM         PIC X(1).
+               10 W09INDLIMFAC         PIC X(1).
+               10 W09VISAPHONE         PIC S9(4)V USAGE COMP-3.
+               10 W09NUMKPIN           PIC S9(2)V USAGE COMP-3.
+               10 W09IDEMPLEADO        PIC X(20).
+               10 W09NOMBENRED         PIC X(35).
+               10 W09INDFOTO           PIC X(1).
+               10 W09REFFOTO           PIC X(30).
+               10 W09CODBARR           PIC S9(14)V USAGE COMP-3.
+               10 W09CODPROMO          PIC X(3).
+               10 W09INDEXECUO         PIC X(1).
+               10 W09INDTAREME         PIC X(1).
+               10 W09INDAPLIREST       PIC X(1).
+               10 W09INDTARPROV        PIC X(1).
+               10 W09INDTAREMV         PIC S9(1)V USAGE COMP-3.
+V61001         10 W09HORBLQ            PIC X(8).
+               10 W09CODENTUMO         PIC X(4).
+               10 W09CODOFIUMO         PIC X(4).
+               10 W09USUARIOUMO        PIC X(8).
+               10 W09CODTERMUMO        PIC X(8).
+               10 W09CONTCUR           PIC X(26).

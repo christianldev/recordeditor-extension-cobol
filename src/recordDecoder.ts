@@ -1,4 +1,5 @@
 import { CopybookField } from './copybookParser';
+import { DataEncoding, decodeText, encodeText } from './dataEncoding';
 
 export interface DecodedValue {
   field: string;
@@ -13,7 +14,8 @@ export interface ValidationIssue {
   severity?: 'error' | 'warning';
 }
 
-export function validateRecordValues(fields: CopybookField[], values: string[]): ValidationIssue[] {
+export function validateRecordValues(fields: CopybookField[], values: string[], encoding: DataEncoding = 'windows1252'): ValidationIssue[] {
+  if (encoding === 'binary') return [];
   const issues: ValidationIssue[] = [];
   let valueIndex = 0;
   for (const field of fields) {
@@ -44,15 +46,15 @@ export function validateRecordValues(fields: CopybookField[], values: string[]):
   return issues;
 }
 
-export function decodeRecord(record: Uint8Array, fields: CopybookField[]): DecodedValue[] {
+export function decodeRecord(record: Uint8Array, fields: CopybookField[], encoding: DataEncoding = 'windows1252'): DecodedValue[] {
   const values: DecodedValue[] = [];
   for (const field of fields) {
     const occurrenceLength = Math.max(1, Math.floor(field.length / field.occurs));
     for (let occurrence = 0; occurrence < field.occurs; occurrence++) {
       const start = field.start + occurrence * occurrenceLength;
       const bytes = record.slice(start, start + occurrenceLength);
-      const raw = Buffer.from(bytes).toString('latin1');
-      const value = decodeValue(bytes, field);
+      const raw = decodeText(bytes, encoding);
+      const value = decodeValue(bytes, field, encoding);
       values.push({
         field: field.occurs > 1 ? `${field.name}[${occurrence + 1}]` : field.name,
         value,
@@ -64,37 +66,39 @@ export function decodeRecord(record: Uint8Array, fields: CopybookField[]): Decod
   return values;
 }
 
-export function encodeRecord(record: Uint8Array, fields: CopybookField[], values: string[]): Uint8Array {
+export function encodeRecord(record: Uint8Array, fields: CopybookField[], values: string[], encoding: DataEncoding = 'windows1252'): Uint8Array {
   const output = Buffer.from(record);
   let valueIndex = 0;
   for (const field of fields) {
     const occurrenceLength = Math.max(1, Math.floor(field.length / field.occurs));
     for (let occurrence = 0; occurrence < field.occurs; occurrence++) {
       const value = values[valueIndex++] ?? '';
-      const encoded = encodeValue(value, field, occurrenceLength);
+      const encoded = encodeValue(value, field, occurrenceLength, encoding);
       output.set(encoded.slice(0, occurrenceLength), field.start + occurrence * occurrenceLength);
     }
   }
   return output;
 }
 
-function decodeValue(bytes: Uint8Array, field: CopybookField): string {
+function decodeValue(bytes: Uint8Array, field: CopybookField, encoding: DataEncoding): string {
   if (field.usage === 'COMP-3') return decodePackedDecimal(bytes, field.picture);
   if (field.usage === 'COMP' || field.usage === 'BINARY') return decodeBinaryInteger(bytes, field.picture);
 
-  const text = Buffer.from(bytes).toString('latin1');
+  const text = decodeText(bytes, encoding);
+  if (encoding === 'binary') return text;
   if (isNumericPicture(field.picture)) return formatDecimal(text.trim(), field.picture);
   return text.replace(/\s+$/g, '');
 }
 
-function encodeValue(value: string, field: CopybookField, length: number): Uint8Array {
+function encodeValue(value: string, field: CopybookField, length: number, encoding: DataEncoding): Uint8Array {
   if (field.usage === 'COMP-3') return encodePackedDecimal(value, field.picture, length);
   if (field.usage === 'COMP' || field.usage === 'BINARY') return encodeBinaryInteger(value, length);
+  if (encoding === 'binary') return Buffer.from(encodeText(value, encoding)).subarray(0, length);
   const isNumeric = isNumericPicture(field.picture);
   const decimals = decimalPlacesOf(field.picture);
   const normalized = isNumeric ? value.replace('.', '').replace('-', '') : value;
   const padded = isNumeric ? normalized.padStart(length, '0') : value.padEnd(length, ' ');
-  return Buffer.from((value.startsWith('-') && isNumeric ? '-' : '') + padded.slice(-length), 'latin1');
+  return Buffer.from(encodeText((value.startsWith('-') && isNumeric ? '-' : '') + padded.slice(-length), encoding)).subarray(0, length);
 }
 
 function encodePackedDecimal(value: string, picture: string | undefined, length: number): Uint8Array {
