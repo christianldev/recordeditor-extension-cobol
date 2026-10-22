@@ -45,6 +45,11 @@
         "category": "Record Editor"
       },
       {
+        "command": "recordEditor.associateCopybook",
+        "title": "Record Editor: Asociar copybook al fichero",
+        "category": "Record Editor"
+      },
+      {
         "command": "recordEditor.validateFile",
         "title": "Record Editor: Validar fichero con copybook",
         "category": "Record Editor"
@@ -68,6 +73,11 @@
           "default": 20,
           "minimum": 1,
           "description": "Número máximo de registros mostrados en la preview."
+        },
+        "recordEditor.copybookAssociations": {
+          "type": "object",
+          "default": {},
+          "description": "Asociaciones entre ficheros de datos y copybooks guardadas por proyecto."
         }
       }
     }

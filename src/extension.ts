@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { Buffer } from 'node:buffer';
+import { basename, relative, resolve as resolvePath, sep } from 'node:path';
 import { open as openFile, stat as statFile } from 'node:fs/promises';
 import { parseCopybook } from './copybookParser';
 import { decodeRecord, encodeRecord, replaceRecord, splitRecords, validateRecordValues } from './recordDecoder';
@@ -8,16 +9,92 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand('recordEditor.openPreview', openPreview),
     vscode.commands.registerCommand('recordEditor.openStructuredPreview', openStructuredPreview),
+    vscode.commands.registerCommand('recordEditor.associateCopybook', associateCopybook),
     vscode.commands.registerCommand('recordEditor.validateFile', validateFile),
     vscode.commands.registerCommand('recordEditor.scanCharacters', scanCharacters)
   );
 }
 
+async function associateCopybook(): Promise<void> {
+  const dataUri = await selectFileUri('Selecciona el fichero de datos');
+  if (!dataUri) return;
+  const copybookUri = await chooseCopybook(dataUri);
+  if (copybookUri) {
+    await saveCopybookAssociation(dataUri, copybookUri);
+    vscode.window.showInformationMessage(`Copybook asociado: ${basename(copybookUri.fsPath)}`);
+  }
+}
+
+async function resolveCopybook(dataUri: vscode.Uri): Promise<vscode.Uri | undefined> {
+  const associations = vscode.workspace.getConfiguration('recordEditor').get<Record<string, string>>('copybookAssociations', {});
+  const key = associationKey(dataUri);
+  const configured = associations[key];
+  if (configured) {
+    const configuredPath = vscode.workspace.workspaceFolders?.[0]
+      ? resolvePath(vscode.workspace.workspaceFolders[0].uri.fsPath, configured)
+      : configured;
+    try { await statFile(configuredPath); return vscode.Uri.file(configuredPath); }
+    catch { vscode.window.showWarningMessage(`La asociación guardada ya no existe: ${configured}`); }
+  }
+  return chooseCopybook(dataUri);
+}
+
+async function chooseCopybook(dataUri: vscode.Uri): Promise<vscode.Uri | undefined> {
+  const candidates = await findCopybooks(dataUri);
+  const dataName = basename(dataUri.fsPath).toLowerCase();
+  const exact = candidates.find(candidate => basename(candidate.fsPath).toLowerCase().replace(/\.(cbl|cob|cpy|copybook)$/i, '') === dataName);
+  if (exact) { await saveCopybookAssociation(dataUri, exact); return exact; }
+
+  const items = candidates.map(candidate => ({ label: basename(candidate.fsPath), description: candidate.fsPath, uri: candidate }));
+  items.push({ label: '$(folder-opened) Seleccionar otro copybook...', description: 'Abrir selector de archivos', uri: vscode.Uri.parse('record-editor://select') });
+  const selected = await vscode.window.showQuickPick(items, { placeHolder: `Selecciona el copybook para ${basename(dataUri.fsPath)}`, title: 'Asociar copybook' });
+  if (!selected) return undefined;
+  const copybookUri = selected.uri.scheme === 'record-editor' ? await manualCopybookSelection() : selected.uri;
+  if (copybookUri) await saveCopybookAssociation(dataUri, copybookUri);
+  return copybookUri;
+}
+
+async function findCopybooks(dataUri: vscode.Uri): Promise<vscode.Uri[]> {
+  const files = await vscode.workspace.findFiles('**/*.{cbl,cob,cpy,copybook}', '**/{node_modules,out,dist}/**');
+  const dataBase = basename(dataUri.fsPath).toLowerCase();
+  return files.sort((left, right) => copybookScore(right, dataBase, dataUri) - copybookScore(left, dataBase, dataUri)).slice(0, 30);
+}
+
+function copybookScore(uri: vscode.Uri, dataBase: string, dataUri: vscode.Uri): number {
+  const name = basename(uri.fsPath).toLowerCase();
+  const stem = name.replace(/\.(cbl|cob|cpy|copybook)$/i, '');
+  let score = 0;
+  if (name === dataBase || stem === dataBase) score += 100;
+  if (stem.includes(dataBase) || dataBase.includes(stem)) score += 50;
+  if (relative(resolvePath(dataUri.fsPath, '..'), uri.fsPath).split(sep).length === 1) score += 20;
+  return score;
+}
+
+async function manualCopybookSelection(): Promise<vscode.Uri | undefined> {
+  const files = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Usar este copybook', title: 'Selecciona el COPYBOOK COBOL', filters: { 'Copybooks COBOL': ['cbl', 'cob', 'cpy', 'copybook'], 'Todos los archivos': ['*'] } });
+  return files?.[0];
+}
+
+async function saveCopybookAssociation(dataUri: vscode.Uri, copybookUri: vscode.Uri): Promise<void> {
+  const config = vscode.workspace.getConfiguration('recordEditor');
+  const associations = config.get<Record<string, string>>('copybookAssociations', {});
+  const key = associationKey(dataUri);
+  const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const value = folder ? relative(folder, copybookUri.fsPath).replace(/\\/g, '/') : copybookUri.fsPath;
+  await config.update('copybookAssociations', { ...associations, [key]: value }, folder ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global);
+}
+
+function associationKey(dataUri: vscode.Uri): string {
+  const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  return (folder ? relative(folder, dataUri.fsPath) : basename(dataUri.fsPath)).replace(/\\/g, '/');
+}
+
 async function openStructuredPreview(): Promise<void> {
   const dataUri = await selectFileUri('Selecciona el fichero de datos');
   if (!dataUri) return;
-  const copybook = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Usar este copybook', title: 'Selecciona el COPYBOOK COBOL que define el fichero de datos', filters: { 'Copybooks COBOL': ['cbl', 'cpy', 'copybook'], 'Todos los archivos': ['*'] } });
-  if (!copybook?.[0]) return;
+  const copybookUri = await resolveCopybook(dataUri);
+  if (!copybookUri) return;
+  const copybook = [copybookUri];
   if (copybook[0].fsPath.toLowerCase() === dataUri.fsPath.toLowerCase()) {
     vscode.window.showWarningMessage('Seleccionaste el fichero de datos como copybook. Selecciona un archivo .cbl, .cpy o .copybook.');
     return;
