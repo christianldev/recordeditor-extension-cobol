@@ -20,6 +20,7 @@
     "onLanguage=cobol",
     "onCommand=recordEditor.openPreview",
     "onCommand=recordEditor.openStructuredPreview",
+    "onCommand=recordEditor.openProblemLocation",
     "onCommand=recordEditor.validateFile",
     "onCommand=recordEditor.scanCharacters"
   ],
@@ -42,6 +43,11 @@
       {
         "command": "recordEditor.openStructuredPreview",
         "title": "Record Editor: Abrir preview interpretada con copybook",
+        "category": "Record Editor"
+      },
+      {
+        "command": "recordEditor.openProblemLocation",
+        "title": "Record Editor: Abrir campo marcado en Problems",
         "category": "Record Editor"
       },
       {

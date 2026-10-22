@@ -10,6 +10,7 @@ export interface DecodedValue {
 export interface ValidationIssue {
   field: string;
   message: string;
+  severity?: 'error' | 'warning';
 }
 
 export function validateRecordValues(fields: CopybookField[], values: string[]): ValidationIssue[] {
@@ -35,7 +36,7 @@ export function validateRecordValues(fields: CopybookField[], values: string[]):
       if ((field.usage === 'COMP' || field.usage === 'BINARY' || field.usage === 'COMP-3') && value.trim()) {
         try { BigInt(value.replace('.', '').trim()); } catch { issues.push({ field: fieldName, message: `no se puede convertir a ${field.usage}` }); }
       }
-      if (/(FECHA|DATE|FEC)/i.test(field.name) && value.trim() && /^\d{8}$/.test(value.trim()) && !validDate(value.trim())) {
+      if (numeric && /(FECHA|DATE|FEC)/i.test(field.name) && value.trim() && /^\d{8}$/.test(value.trim()) && !validDate(value.trim())) {
         issues.push({ field: fieldName, message: 'contiene una fecha no válida' });
       }
     }
