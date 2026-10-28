@@ -2,7 +2,7 @@
   "name": "record-editor-ts-ext",
   "displayName": "Record Editor TS",
   "description": "Herramientas de VS Code para inspeccionar y validar ficheros COBOL con copybooks.",
-  "version": "0.2.3",
+  "version": "0.2.6",
   "publisher": "record-editor-pse",
   "license": "MIT",
   "repository": {
