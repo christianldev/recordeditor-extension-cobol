@@ -21,6 +21,10 @@ export interface CopybookField {
   filler: boolean;
   sourceLine: number;
   signSeparate?: 'LEADING' | 'TRAILING';
+  /** SIGN IS ... sin SEPARATE: el signo queda embebido en el dígito zonificado. */
+  signEmbedded?: 'LEADING' | 'TRAILING';
+  /** SYNCHRONIZED/SYNC: el campo se alinea a su frontera binaria natural. */
+  synchronized?: boolean;
   value?: string;
   conditions?: CobolCondition[];
 }
@@ -35,6 +39,8 @@ interface CopybookNode {
   redefines?: string;
   filler: boolean;
   signSeparate?: 'LEADING' | 'TRAILING';
+  signEmbedded?: 'LEADING' | 'TRAILING';
+  synchronized?: boolean;
   value?: string;
   conditions: CobolCondition[];
   children: CopybookNode[];
@@ -89,11 +95,12 @@ function parseNodes(text: string): CopybookNode[] {
     const name = match[2].toUpperCase();
     const clauses = match[3].trim();
     const pictureMatch = clauses.match(/\bPIC(?:TURE)?\s+([A-Z0-9()VNSZ+\-.,$]+)/i);
-    const usageMatch = clauses.match(/\b(?:USAGE\s+IS\s+)?(COMP-3|COMP-2|COMP-1|COMP|BINARY|DISPLAY)\b/i);
+    const usageMatch = clauses.match(/\b(?:USAGE\s+IS\s+)?(COMP-3|COMP-2|COMP-1|COMP|BINARY|PACKED-DECIMAL|COMPUTATIONAL-3|COMPUTATIONAL-2|COMPUTATIONAL-1|COMPUTATIONAL)\b/i);
     const occursMatch = clauses.match(/\bOCCURS\s+(\d+)(?:\s+TO\s+(\d+))?/i);
     const redefinesMatch = clauses.match(/\bREDEFINES\s+([A-Z0-9-]+)/i);
 
     const signSeparateMatch = clauses.match(/\bSIGN\s+(?:IS\s+)?(LEADING|TRAILING)\s+SEPARATE\b/i);
+    const signEmbeddedMatch = clauses.match(/\bSIGN\s+(?:IS\s+)?(LEADING|TRAILING)(?!\s+SEPARATE)\b/i);
     const valueMatch = clauses.match(/\bVALUE\s+(?:IS\s+)?(.+?)(?:\.|$)/i);
 
     if (level === 88) {
@@ -112,6 +119,8 @@ function parseNodes(text: string): CopybookNode[] {
       redefines: redefinesMatch?.[1]?.toUpperCase(),
       filler: name === 'FILLER',
       signSeparate: signSeparateMatch?.[1]?.toUpperCase() as 'LEADING' | 'TRAILING' | undefined,
+      signEmbedded: signEmbeddedMatch?.[1]?.toUpperCase() as 'LEADING' | 'TRAILING' | undefined,
+      synchronized: /\b(?:SYNC|SYNCHRONIZED)\b/i.test(clauses),
       value: valueMatch?.[1]?.trim(),
       conditions: [],
       children: []
@@ -126,8 +135,15 @@ function parseNodes(text: string): CopybookNode[] {
 }
 
 function layoutNode(node: CopybookNode, requestedStart: number, fields: CopybookField[], starts: Map<string, number>): FieldSize {
-  const start = node.redefines ? (starts.get(node.redefines) ?? requestedStart) : requestedStart;
+  const unalignedStart = node.redefines ? (starts.get(node.redefines) ?? requestedStart) : requestedStart;
   const ownSize = node.picture ? pictureSize(node.picture, node.usage, node.signSeparate) : undefined;
+  // En registros binarios IBM, SYNC inserta relleno antes del campo para que
+  // empiece en una frontera de 2, 4 u 8 bytes. No se aplica a REDEFINES.
+  const alignment = !node.redefines && node.synchronized && ownSize && (node.usage === 'COMP' || node.usage === 'BINARY')
+    ? Math.min(ownSize.physical, 8)
+    : 1;
+  const start = alignment > 1 ? Math.ceil(unalignedStart / alignment) * alignment : unalignedStart;
+  const padding = start - unalignedStart;
 
   if (ownSize) {
     fields.push({
@@ -143,11 +159,13 @@ function layoutNode(node: CopybookNode, requestedStart: number, fields: Copybook
       filler: node.filler,
       sourceLine: node.sourceLine,
       signSeparate: node.signSeparate,
+      signEmbedded: node.signEmbedded,
+      synchronized: node.synchronized,
       value: node.value,
       conditions: node.conditions.length ? node.conditions : undefined
     });
     starts.set(node.name, start);
-    return { physical: ownSize.physical * node.occurs, logical: ownSize.logical * node.occurs };
+    return { physical: padding + ownSize.physical * node.occurs, logical: ownSize.logical * node.occurs };
   }
 
   const firstChildField = fields.length;
@@ -205,14 +223,36 @@ function pictureSize(picture: string, usage: CobolUsage, signSeparate?: 'LEADING
   if ((usage === 'COMP' || usage === 'BINARY') && hasNumeric) {
     return { logical, physical: logical <= 4 ? 2 : logical <= 9 ? 4 : 8 };
   }
-  return { logical, physical: hasAlpha || hasNumeric ? logical + (hasNumeric && signSeparate ? 1 : 0) : 1 };
+  // En DISPLAY, V es decimal implícito y S no ocupa una posición (salvo
+  // SIGN SEPARATE). Los símbolos de edición como , . $ + - y B sí existen
+  // en el registro; contar solo dígitos desplazaba los campos siguientes.
+  const physical = displayPictureLength(normalized);
+  return { logical, physical: (physical || logical) + (hasNumeric && signSeparate ? 1 : 0) };
+}
+
+function displayPictureLength(picture: string): number {
+  let total = 0;
+  for (let index = 0; index < picture.length; index++) {
+    const symbol = picture[index];
+    if (symbol === 'S' || symbol === 'V') continue;
+    // CR y DB son símbolos de edición de dos posiciones, no dos dígitos.
+    const pair = (symbol === 'C' && picture[index + 1] === 'R') || (symbol === 'D' && picture[index + 1] === 'B');
+    const end = pair ? index + 2 : index + 1;
+    const repeated = picture.slice(end).match(/^\((\d+)\)/);
+    const count = Number(repeated?.[1] ?? 1);
+    total += (pair ? 2 : 1) * count;
+    if (pair) index++;
+    if (repeated) index += repeated[0].length;
+  }
+  return total;
 }
 
 function normalizeUsage(value?: string): CobolUsage {
   const usage = value?.toUpperCase();
-  if (usage === 'COMP-3') return 'COMP-3';
-  if (usage === 'COMP-1' || usage === 'COMP-2') return usage;
-  if (usage === 'COMP' || usage === 'BINARY') return usage;
+  if (usage === 'COMP-3' || usage === 'PACKED-DECIMAL' || usage === 'COMPUTATIONAL-3') return 'COMP-3';
+  if (usage === 'COMP-1' || usage === 'COMPUTATIONAL-1') return 'COMP-1';
+  if (usage === 'COMP-2' || usage === 'COMPUTATIONAL-2') return 'COMP-2';
+  if (usage === 'COMP' || usage === 'COMPUTATIONAL' || usage === 'BINARY') return usage === 'BINARY' ? 'BINARY' : 'COMP';
   return 'DISPLAY';
 }
 

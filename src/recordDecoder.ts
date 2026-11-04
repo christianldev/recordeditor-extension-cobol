@@ -26,10 +26,11 @@ export function validateRecordValues(fields: CopybookField[], values: string[], 
       const numeric = isNumericPicture(field.picture);
       if (numeric) {
         const trimmed = value.trim();
-        if (trimmed && !/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+        const numericInput = trimmed.replace(/[,$+\-\s]/g, '');
+        if (trimmed && !/^\d+(?:\.\d+)?$/.test(numericInput)) {
           issues.push({ field: fieldName, message: 'contiene un valor numérico inválido' });
         } else if (trimmed) {
-          const digits = trimmed.replace(/[-.]/g, '');
+          const digits = trimmed.replace(/[^0-9]/g, '');
           if (digits.length > field.logicalLength) issues.push({ field: fieldName, message: `supera la longitud numérica ${field.logicalLength}` });
         }
       } else if (field.usage === 'DISPLAY' && value.length > occurrenceLength) {
@@ -92,6 +93,9 @@ function decodeValue(bytes: Uint8Array, field: CopybookField, encoding: DataEnco
     const sign = field.signSeparate === 'LEADING' ? text[0] : text[text.length - 1];
     text = (sign === '-' ? '-' : '') + (field.signSeparate === 'LEADING' ? text.slice(1) : text.slice(0, -1));
   }
+  if (field.signEmbedded) text = decodeEmbeddedSign(text, field.signEmbedded);
+  // Los PIC editados ya contienen separadores y simbolos en el fichero.
+  if (isEditedNumericPicture(field.picture)) return text.trim();
   if (isNumericPicture(field.picture)) return formatDecimal(text.trim(), field.picture);
   return text.replace(/\s+$/g, '');
 }
@@ -103,12 +107,13 @@ function encodeValue(value: string, field: CopybookField, length: number, encodi
   if (field.usage === 'COMP-2') { const output = Buffer.alloc(8); output.writeDoubleBE(Number(value) || 0, 0); return output; }
   if (encoding === 'binary') return Buffer.from(encodeText(value, encoding)).subarray(0, length);
   const isNumeric = isNumericPicture(field.picture);
-  const decimals = decimalPlacesOf(field.picture);
-  const normalized = isNumeric ? value.replace('.', '').replace('-', '') : value;
+  const edited = isEditedNumericPicture(field.picture);
+  const normalized = isNumeric ? (edited ? value : value.replace(/[^0-9]/g, '')) : value;
   const dataLength = field.signSeparate && isNumeric ? length - 1 : length;
-  const padded = isNumeric ? normalized.padStart(dataLength, '0') : value.padEnd(length, ' ');
+  const padded = isNumeric ? (edited ? normalized.padStart(dataLength, ' ') : normalized.padStart(dataLength, '0')) : value.padEnd(length, ' ');
   const sign = value.trim().startsWith('-') ? '-' : '+';
-  const display = field.signSeparate && isNumeric ? (field.signSeparate === 'LEADING' ? sign + padded.slice(-dataLength) : padded.slice(-dataLength) + sign) : (value.startsWith('-') && isNumeric ? '-' : '') + padded.slice(-length);
+  let display = field.signSeparate && isNumeric ? (field.signSeparate === 'LEADING' ? sign + padded.slice(-dataLength) : padded.slice(-dataLength) + sign) : padded.slice(-length);
+  if (field.signEmbedded && isNumeric) display = encodeEmbeddedSign(display, value.trim().startsWith('-'), field.signEmbedded);
   return Buffer.from(encodeText(display, encoding)).subarray(0, length);
 }
 
@@ -125,7 +130,9 @@ function encodePackedDecimal(value: string, picture: string | undefined, length:
 }
 
 function encodeBinaryInteger(value: string, length: number): Uint8Array {
-  let number = BigInt(value.trim() || '0');
+  const negative = value.trim().startsWith('-');
+  const digits = value.replace(/[^0-9]/g, '') || '0';
+  let number = BigInt(`${negative ? '-' : ''}${digits}`);
   const bits = BigInt(length * 8);
   if (number < 0) number += 1n << bits;
   const output = Buffer.alloc(length);
@@ -148,7 +155,7 @@ function decodeBinaryInteger(bytes: Uint8Array, picture?: string): string {
   let value = 0n;
   for (const byte of bytes) value = (value << 8n) | BigInt(byte);
   const bits = BigInt(bytes.length * 8);
-  if ((value & (1n << (bits - 1n))) !== 0n) value -= 1n << bits;
+  if (isSignedPicture(picture) && (value & (1n << (bits - 1n))) !== 0n) value -= 1n << bits;
   return formatDecimal(value.toString(), picture);
 }
 
@@ -164,8 +171,11 @@ function formatDecimal(value: string, picture?: string): string {
 
 function decimalPlacesOf(picture?: string): number {
   if (!picture) return 0;
-  const match = picture.replace(/\s+/g, '').toUpperCase().match(/V(?:9|Z|\*)(?:\((\d+)\))?([9Z*]*)/);
-  return match ? Number(match[1] ?? 0) + match[2].length : 0;
+  const implied = picture.replace(/\s+/g, '').toUpperCase().match(/V(.+)$/)?.[1];
+  if (!implied) return 0;
+  let total = 0;
+  for (const match of implied.matchAll(/[9Z*](?:\((\d+)\))?/g)) total += Number(match[1] ?? 1);
+  return total;
 }
 
 function decimalDigitsOf(picture?: string): number { return pictureSizeDigits(picture); }
@@ -179,6 +189,39 @@ function pictureSizeDigits(picture?: string): number {
 
 function isNumericPicture(picture?: string): boolean {
   return !!picture && /^[S9ZV*(),.+\-\d]+$/i.test(picture.replace(/\s+/g, ''));
+}
+
+function isSignedPicture(picture?: string): boolean {
+  return !!picture && /^\s*S/i.test(picture);
+}
+
+function isEditedNumericPicture(picture?: string): boolean {
+  if (!picture) return false;
+  const normalized = picture.replace(/\s+/g, '').toUpperCase();
+  return /[Z*+\-,$.]|CR|DB/.test(normalized);
+}
+
+const POSITIVE_OVERPUNCH = '{ABCDEFGHI';
+const NEGATIVE_OVERPUNCH = '}JKLMNOPQR';
+
+function decodeEmbeddedSign(value: string, position: 'LEADING' | 'TRAILING'): string {
+  if (!value) return value;
+  const index = position === 'LEADING' ? 0 : value.length - 1;
+  const char = value[index];
+  const positive = POSITIVE_OVERPUNCH.indexOf(char);
+  const negative = NEGATIVE_OVERPUNCH.indexOf(char);
+  if (positive < 0 && negative < 0) return value;
+  const expanded = value.slice(0, index) + String(positive >= 0 ? positive : negative) + value.slice(index + 1);
+  return negative >= 0 ? `-${expanded}` : expanded;
+}
+
+function encodeEmbeddedSign(value: string, negative: boolean, position: 'LEADING' | 'TRAILING'): string {
+  if (!value) return value;
+  const index = position === 'LEADING' ? 0 : value.length - 1;
+  const digit = Number(value[index]);
+  if (!Number.isInteger(digit) || digit < 0 || digit > 9) return value;
+  const replacement = (negative ? NEGATIVE_OVERPUNCH : POSITIVE_OVERPUNCH)[digit];
+  return value.slice(0, index) + replacement + value.slice(index + 1);
 }
 
 function validDate(value: string): boolean {
