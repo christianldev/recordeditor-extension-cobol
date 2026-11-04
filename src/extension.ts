@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { parseCopybook } from './copybookParser';
 import { decodeRecord, encodeRecord, replaceRecord, splitRecords, validateRecordValues } from './recordDecoder';
 import { DataEncoding, normalizeDataEncoding } from './dataEncoding';
+import { generateFromOracle, manageOracleProfiles } from './oracleGenerator';
 
 type ProblemSeverity = 'error' | 'warning';
 interface RecordProblem { row: number; field: string; fieldIndex: number; message: string; severity: ProblemSeverity; }
@@ -21,6 +22,8 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
   private dataUri?: vscode.Uri;
   private copybookUri?: vscode.Uri;
 
+  constructor(private readonly context: vscode.ExtensionContext) {}
+
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
     view.webview.options = { enableScripts: true };
@@ -29,6 +32,7 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
       if (message.command === 'selectData') await this.selectData();
       if (message.command === 'selectCopybook') await this.selectCopybook();
       if (message.command === 'openPreview') await this.openPreview();
+      if (message.command === 'generateOracle') await generateFromOracle(this.context);
       if (message.command === 'clear') {
         this.dataUri = undefined;
         this.copybookUri = undefined;
@@ -144,6 +148,7 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
         </div>
         <div class="actions">
           <button class="primary" id="open">Abrir vista interpretada</button>
+          <button class="secondary" id="oracle">Generar fichero desde Oracle</button>
           <button class="secondary" id="clear">$(clear-all) Limpiar selección</button>
           <p class="hint">Puedes cambiar cualquiera de los archivos sin cerrar la vista lateral.</p>
         </div>
@@ -152,6 +157,7 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
           document.getElementById('data').addEventListener('click', () => vscode.postMessage({ command: 'selectData' }));
           document.getElementById('copybook').addEventListener('click', () => vscode.postMessage({ command: 'selectCopybook' }));
           document.getElementById('open').addEventListener('click', () => vscode.postMessage({ command: 'openPreview' }));
+          document.getElementById('oracle').addEventListener('click', () => vscode.postMessage({ command: 'generateOracle' }));
           document.getElementById('clear').addEventListener('click', () => vscode.postMessage({ command: 'clear' }));
         </script>
       </body>
@@ -165,7 +171,7 @@ interface RecordSortCriterion { field: number; direction: number; }
 
 export function activate(context: vscode.ExtensionContext): void {
   validationDiagnostics = vscode.languages.createDiagnosticCollection('record-editor');
-  const sidebarProvider = new RecordEditorViewProvider();
+  const sidebarProvider = new RecordEditorViewProvider(context);
   context.subscriptions.push(
     validationDiagnostics,
     vscode.window.registerWebviewViewProvider('recordEditor.sidebar', sidebarProvider),
@@ -176,6 +182,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('recordEditor.associateCopybook', associateCopybook),
     vscode.commands.registerCommand('recordEditor.validateFile', validateFile),
     vscode.commands.registerCommand('recordEditor.scanCharacters', scanCharacters),
+    vscode.commands.registerCommand('recordEditor.generateFromOracle', () => generateFromOracle(context)),
+    vscode.commands.registerCommand('recordEditor.manageOracleProfiles', () => manageOracleProfiles(context)),
     vscode.languages.registerCodeActionsProvider({ scheme: 'file' }, {
       provideCodeActions(_document, _range, context) {
         return context.diagnostics

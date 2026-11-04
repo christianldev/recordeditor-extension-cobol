@@ -8,5 +8,4 @@ AAALAGUIRRE.RUR528.TESTI
 ATPLAZOS
 .gitignore
 tsconfig.json
-node_modules/
 record-editor-ts-ext-*.vsix

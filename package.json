@@ -2,7 +2,7 @@
   "name": "record-editor-ts-ext",
   "displayName": "Record Editor TS",
   "description": "Herramientas de VS Code para inspeccionar y validar ficheros COBOL con copybooks.",
-  "version": "0.2.17",
+  "version": "0.2.23",
   "publisher": "record-editor-pse",
   "license": "MIT",
   "repository": {
@@ -24,6 +24,8 @@
     "onCommand=recordEditor.openProblemLocation",
     "onCommand=recordEditor.validateFile",
     "onCommand=recordEditor.scanCharacters"
+    ,"onCommand=recordEditor.generateFromOracle"
+    ,"onCommand=recordEditor.manageOracleProfiles"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -80,6 +82,16 @@
         "command": "recordEditor.scanCharacters",
         "title": "Record Editor: Revisar caracteres especiales",
         "category": "Record Editor"
+      },
+      {
+        "command": "recordEditor.generateFromOracle",
+        "title": "Record Editor: Generar fichero desde Oracle",
+        "category": "Record Editor"
+      },
+      {
+        "command": "recordEditor.manageOracleProfiles",
+        "title": "Record Editor: Gestionar perfiles Oracle",
+        "category": "Record Editor"
       }
     ],
     "configuration": {
@@ -93,8 +105,20 @@
         "recordEditor.dataEncoding": {
           "type": "string",
           "default": "windows1252",
-          "enum": ["utf8", "windows1252", "ascii", "ebcdic-cp037", "binary"],
-          "enumDescriptions": ["UTF-8", "Windows-1252", "ASCII de 7 bits", "EBCDIC IBM-037", "Valores hexadecimales sin conversion de texto"],
+          "enum": [
+            "utf8",
+            "windows1252",
+            "ascii",
+            "ebcdic-cp037",
+            "binary"
+          ],
+          "enumDescriptions": [
+            "UTF-8",
+            "Windows-1252",
+            "ASCII de 7 bits",
+            "EBCDIC IBM-037",
+            "Valores hexadecimales sin conversion de texto"
+          ],
           "description": "Codificacion usada para interpretar y guardar campos DISPLAY de los ficheros de datos."
         },
         "recordEditor.preview.maxRecords": {
@@ -107,6 +131,20 @@
           "type": "object",
           "default": {},
           "description": "Asociaciones entre ficheros de datos y copybooks guardadas por proyecto."
+        },
+        "recordEditor.oracleProfiles": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": ["name", "connectString", "user"],
+            "properties": {
+              "name": { "type": "string" },
+              "connectString": { "type": "string" },
+              "user": { "type": "string" }
+            }
+          },
+          "description": "Perfiles Oracle sin contraseña. Las contraseñas se almacenan cifradas con VS Code SecretStorage."
         }
       }
     }
@@ -120,7 +158,10 @@
   "devDependencies": {
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.85.0",
-    "typescript": "^5.4.0",
-    "@vscode/vsce": "^2.26.0"
+    "@vscode/vsce": "^2.26.0",
+    "typescript": "^5.4.0"
+  },
+  "dependencies": {
+    "oracledb": "^26.0.0"
   }
 }
