@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import oracledb, { Connection } from 'oracledb';
 import { basename } from 'node:path';
 import { parseCopybook } from './copybookParser';
-import { encodeRecord } from './recordDecoder';
+import { encodeRecord, validateRecordValues } from './recordDecoder';
 import { DataEncoding, normalizeDataEncoding } from './dataEncoding';
 
 interface OracleProfile {
@@ -95,6 +95,7 @@ export async function generateFromOracle(context: vscode.ExtensionContext): Prom
 }
 
 interface OracleTableCandidate { owner: string; table: string; columns: Map<string, string>; confidence: number; }
+interface OracleRecipe { name: string; copybook: string; owner: string; table: string; columns: Array<[string, string]>; filters: OracleFilters; limit: string; }
 
 async function generateFromOracleAutomatically(context: vscode.ExtensionContext): Promise<void> {
   const profile = await chooseOracleProfile(context);
@@ -121,6 +122,16 @@ async function generateFromOracleAutomatically(context: vscode.ExtensionContext)
   if (!filters) return;
   const limitText = await vscode.window.showInputBox({ title: 'Cantidad de registros', prompt: 'Máximo de registros que se generarán', value: '1000', validateInput: value => /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= 500000 ? undefined : 'Escribe un número entre 1 y 500000.' });
   if (!limitText) return;
+  const saveRecipe = await vscode.window.showInformationMessage('¿Guardar esta configuración como receta reutilizable?', 'Guardar receta', 'Ahora no');
+  if (saveRecipe === 'Guardar receta') {
+    const recipeName = await vscode.window.showInputBox({ title: 'Guardar receta', prompt: 'Nombre de la receta', value: `${selected.candidate.owner}.${selected.candidate.table}` });
+    if (recipeName) {
+      const recipes = context.workspaceState.get<OracleRecipe[]>('oracle.recipes', []).filter(recipe => recipe.name !== recipeName);
+      recipes.push({ name: recipeName, copybook: copybook[0].fsPath, owner: selected.candidate.owner, table: selected.candidate.table, columns: [...selected.candidate.columns.entries()], filters, limit: limitText });
+      await context.workspaceState.update('oracle.recipes', recipes);
+      vscode.window.showInformationMessage(`Receta “${recipeName}” guardada.`);
+    }
+  }
   const output = await vscode.window.showSaveDialog({ title: 'Guardar fichero COBOL generado', defaultUri: vscode.Uri.file(`${copybook[0].fsPath}.${selected.candidate.table}.dat`), saveLabel: 'Generar fichero' });
   if (!output) return;
   const recordLength = fields.reduce((length, field) => Math.max(length, field.start + field.length), 0);
@@ -135,12 +146,17 @@ async function generateFromOracleAutomatically(context: vscode.ExtensionContext)
       const result = await connection.execute(sql, { ...filters.binds, limit: Number(limitText) }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
       const rows = (result.rows ?? []) as Array<Record<string, unknown>>;
       if (!rows.length) { vscode.window.showWarningMessage('La tabla no devolvió registros para generar.'); return; }
-      progress.report({ message: `Convirtiendo ${rows.length.toLocaleString()} registros…` });
-      const contents = Buffer.concat(rows.map(row => {
+      const prepared = rows.map(row => {
         const source = new Map(Object.entries(row).map(([column, value]) => [normalizeName(column), value]));
         const values = fields.flatMap(field => Array.from({ length: field.occurs }, () => field.filler ? '' : oracleValue(source.get(normalizeName(selected.candidate.columns.get(normalizeName(field.name)) ?? '')), field.name)));
-        return Buffer.from(encodeRecord(Buffer.alloc(recordLength), fields, values, encoding));
-      }));
+        return values;
+      });
+      const issues = prepared.flatMap((values, row) => validateRecordValues(fields, values, encoding).map(issue => `Registro ${row + 1}, ${issue.field}: ${issue.message}`));
+      if (issues.length) { vscode.window.showErrorMessage(`Validación bloqueó la generación: ${issues.length} error(es). ${issues[0]}`); return; }
+      const preview = await vscode.window.showQuickPick([{ label: '$(check) Generar fichero', description: `${rows.length} registros válidos` }, ...prepared.slice(0, 10).map((values, index) => ({ label: `Registro ${index + 1}`, description: values.slice(0, 4).join(' | '), detail: values.join(' | ') }))], { title: `Vista previa: ${rows.length} registros válidos`, placeHolder: 'Selecciona “Generar fichero” para confirmar' });
+      if (!preview || !preview.label.includes('Generar fichero')) return;
+      progress.report({ message: `Convirtiendo ${rows.length.toLocaleString()} registros…` });
+      const contents = Buffer.concat(prepared.map(values => Buffer.from(encodeRecord(Buffer.alloc(recordLength), fields, values, encoding))));
       if (!token.isCancellationRequested) { await vscode.workspace.fs.writeFile(output, contents); vscode.window.showInformationMessage(`Generado ${basename(output.fsPath)}: ${rows.length.toLocaleString()} registros desde ${selected.candidate.owner}.${selected.candidate.table}.`); }
     } catch (error) { vscode.window.showErrorMessage(`Oracle: ${error instanceof Error ? error.message : String(error)}`); }
     finally { await connection?.close().catch(() => undefined); }

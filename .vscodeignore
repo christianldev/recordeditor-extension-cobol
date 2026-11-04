@@ -6,6 +6,7 @@ ATTARJET
 MPJA8020.FITARJET
 AAALAGUIRRE.RUR528.TESTI
 ATPLAZOS
+*.dat
 .gitignore
 tsconfig.json
 record-editor-ts-ext-*.vsix
