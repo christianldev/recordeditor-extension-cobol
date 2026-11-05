@@ -211,7 +211,7 @@ async function discoverTables(profile: OracleProfile, password: string, names: s
 }
 
 export async function manageOracleProfiles(context: vscode.ExtensionContext): Promise<void> {
-  const profiles = getProfiles();
+  const profiles = getProfiles(context);
   const items: OracleProfilePick[] = [
     { label: '$(add) Nuevo perfil Oracle', action: 'new' },
     ...profiles.map(profile => ({ label: profile.name, description: `${profile.user} @ ${profile.connectString}`, action: 'edit' as const, profile }))
@@ -222,7 +222,7 @@ export async function manageOracleProfiles(context: vscode.ExtensionContext): Pr
 }
 
 async function chooseOracleProfile(context: vscode.ExtensionContext): Promise<OracleProfile | undefined> {
-  const profiles = getProfiles();
+  const profiles = getProfiles(context);
   const items: OracleProfilePick[] = [
     ...profiles.map(profile => ({ label: profile.name, description: `${profile.user} @ ${profile.connectString}`, profile })),
     { label: '$(add) Configurar un perfil Oracle…', description: 'La contraseña se guarda en el almacén seguro de VS Code' }
@@ -245,7 +245,7 @@ async function editProfile(context: vscode.ExtensionContext, existing?: OraclePr
   if (password === undefined) return undefined;
 
   const profile = { name: name!.trim(), connectString: connectString!.trim(), user: user!.trim() };
-  const profiles = getProfiles().filter(item => item.name !== existing?.name && item.name !== profile.name);
+  const profiles = getProfiles(context).filter(item => item.name !== existing?.name && item.name !== profile.name);
   profiles.push(profile);
   const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
   await vscode.workspace.getConfiguration('recordEditor').update('oracleProfiles', profiles, target);
@@ -277,13 +277,19 @@ function openOracleProfileEditor(context: vscode.ExtensionContext, existing?: Or
         } catch (error) { panel.webview.postMessage({ command: 'status', kind: 'error', text: `No se pudo conectar: ${error instanceof Error ? error.message : String(error)}` }); }
         return;
       }
-      const profiles = getProfiles().filter(item => item.name !== existing?.name && item.name !== profile.name);
-      profiles.push(profile);
-      const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
-      await vscode.workspace.getConfiguration('recordEditor').update('oracleProfiles', profiles, target);
-      if (message.password) await context.secrets.store(passwordKey(profile.name), message.password);
-      if (isNew) vscode.window.showInformationMessage(`Perfil Oracle “${profile.name}” guardado.`);
-      close(profile);
+      try {
+  const profiles = getProfiles(context).filter(item => item.name !== existing?.name && item.name !== profile.name);
+        profiles.push(profile);
+        // Los perfiles son personales: guardarlos globalmente evita fallos en
+        // carpetas de solo lectura o proyectos sin archivo de configuración.
+        await context.globalState.update('oracle.profiles', profiles);
+        if (message.password) await context.secrets.store(passwordKey(profile.name), message.password);
+        panel.webview.postMessage({ command: 'status', kind: 'success', text: 'Perfil guardado correctamente.' });
+        vscode.window.showInformationMessage(`Perfil Oracle “${profile.name}” guardado.`);
+        close(profile);
+      } catch (error) {
+        panel.webview.postMessage({ command: 'status', kind: 'error', text: `No se pudo guardar: ${error instanceof Error ? error.message : String(error)}` });
+      }
     });
   });
 }
@@ -315,8 +321,8 @@ function renderOracleProfileFormV2(existing: OracleProfile | undefined, parsed: 
 </style></head><body><div class="tag">Record Editor · Oracle</div><h1>${existing ? 'Editar conexión' : 'Conecta Oracle en un minuto'}</h1><p class="intro">El perfil se reutiliza al generar tus ficheros. La contraseña se guarda cifrada en VS Code, nunca en el proyecto.</p><section class="card"><div class="grid"><label class="full">Nombre del perfil<input id="profileName" value="${h(existing?.name)}" placeholder="Desarrollo o Producción"></label><label>Host o dirección IP<input id="host" value="${h(parsed.host)}" placeholder="10.22.98.132"></label><label>Usuario Oracle<input id="user" value="${h(existing?.user)}" placeholder="MI_USUARIO"></label><label>Puerto<input id="port" value="${h(parsed.port)}" inputmode="numeric"></label><label>Servicio<input id="service" value="${h(parsed.service)}" placeholder="MDPPROY"></label><label class="full">Contraseña<input id="password" type="password" placeholder="${existing ? 'Déjala vacía para conservarla' : 'Contraseña Oracle'}"></label></div><div class="help"><strong>Ejemplo:</strong> <code>10.22.98.132:1521/MDPPROY</code>. El puerto habitual es 1521.</div><details><summary>Usar alias TNS o descriptor avanzado</summary><label>Connect string<textarea id="advanced" rows="3">${h(existing?.connectString)}</textarea></label><label><input id="useAdvanced" type="checkbox"> Usar la conexión avanzada</label></details><div id="status" class="status"></div><div class="actions"><button id="cancel" class="secondary">Cancelar</button><button id="test" class="secondary">Probar conexión</button><button id="save">Guardar perfil</button></div></section><script nonce="${nonce}">const vscode=acquireVsCodeApi();const el=id=>document.getElementById(id);const values=()=>({name:el('profileName').value,host:el('host').value,port:el('port').value,service:el('service').value,user:el('user').value,password:el('password').value,advanced:el('advanced').value,useAdvanced:el('useAdvanced').checked});el('test').onclick=()=>vscode.postMessage({command:'test',...values()});el('save').onclick=()=>vscode.postMessage({command:'save',...values()});el('cancel').onclick=()=>vscode.postMessage({command:'cancel'});window.addEventListener('message',event=>{const data=event.data;if(data.command==='status'){const box=el('status');box.textContent=data.text;box.className='status show '+data.kind}});</script></body></html>`;
 }
 
-function getProfiles(): OracleProfile[] {
-  const value = vscode.workspace.getConfiguration('recordEditor').get<unknown>('oracleProfiles', []);
+function getProfiles(context: vscode.ExtensionContext): OracleProfile[] {
+  const value = context.globalState.get<unknown>('oracle.profiles', []);
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is OracleProfile => !!item && typeof item === 'object' && typeof (item as OracleProfile).name === 'string' && typeof (item as OracleProfile).connectString === 'string' && typeof (item as OracleProfile).user === 'string');
 }

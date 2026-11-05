@@ -2,7 +2,7 @@
   "name": "record-editor-ts-ext",
   "displayName": "Record Editor TS",
   "description": "Herramientas de VS Code para inspeccionar y validar ficheros COBOL con copybooks.",
-  "version": "0.2.25",
+  "version": "0.2.40",
   "publisher": "record-editor-pse",
   "license": "MIT",
   "repository": {
@@ -26,6 +26,7 @@
     "onCommand=recordEditor.scanCharacters"
     ,"onCommand=recordEditor.generateFromOracle"
     ,"onCommand=recordEditor.manageOracleProfiles"
+    ,"onCommand=recordEditor.convertCsvToCobol"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -91,6 +92,11 @@
       {
         "command": "recordEditor.manageOracleProfiles",
         "title": "Record Editor: Gestionar perfiles Oracle",
+        "category": "Record Editor"
+      },
+      {
+        "command": "recordEditor.convertCsvToCobol",
+        "title": "Record Editor: Convertir CSV a fichero COBOL",
         "category": "Record Editor"
       }
     ],

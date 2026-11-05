@@ -5,7 +5,7 @@ import { open as openFile, stat as statFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { parseCopybook } from './copybookParser';
 import { decodeRecord, encodeRecord, replaceRecord, splitRecords, validateRecordValues } from './recordDecoder';
-import { DataEncoding, normalizeDataEncoding } from './dataEncoding';
+import { DataEncoding, encodeText, normalizeDataEncoding } from './dataEncoding';
 import { generateFromOracle, manageOracleProfiles } from './oracleGenerator';
 
 type ProblemSeverity = 'error' | 'warning';
@@ -33,6 +33,7 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
       if (message.command === 'selectCopybook') await this.selectCopybook();
       if (message.command === 'openPreview') await this.openPreview();
       if (message.command === 'generateOracle') await generateFromOracle(this.context);
+      if (message.command === 'convertCsv') await convertCsvToCobol();
       if (message.command === 'clear') {
         this.dataUri = undefined;
         this.copybookUri = undefined;
@@ -149,6 +150,7 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
         <div class="actions">
           <button class="primary" id="open">Abrir vista interpretada</button>
           <button class="secondary" id="oracle">Generar fichero desde Oracle</button>
+          <button class="secondary" id="csv">Convertir CSV a fichero COBOL</button>
           <button class="secondary" id="clear">$(clear-all) Limpiar selección</button>
           <p class="hint">Puedes cambiar cualquiera de los archivos sin cerrar la vista lateral.</p>
         </div>
@@ -158,6 +160,7 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
           document.getElementById('copybook').addEventListener('click', () => vscode.postMessage({ command: 'selectCopybook' }));
           document.getElementById('open').addEventListener('click', () => vscode.postMessage({ command: 'openPreview' }));
           document.getElementById('oracle').addEventListener('click', () => vscode.postMessage({ command: 'generateOracle' }));
+          document.getElementById('csv').addEventListener('click', () => vscode.postMessage({ command: 'convertCsv' }));
           document.getElementById('clear').addEventListener('click', () => vscode.postMessage({ command: 'clear' }));
         </script>
       </body>
@@ -184,6 +187,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('recordEditor.scanCharacters', scanCharacters),
     vscode.commands.registerCommand('recordEditor.generateFromOracle', () => generateFromOracle(context)),
     vscode.commands.registerCommand('recordEditor.manageOracleProfiles', () => manageOracleProfiles(context)),
+    vscode.commands.registerCommand('recordEditor.convertCsvToCobol', convertCsvToCobol),
     vscode.languages.registerCodeActionsProvider({ scheme: 'file' }, {
       provideCodeActions(_document, _range, context) {
         return context.diagnostics
@@ -204,6 +208,63 @@ export function activate(context: vscode.ExtensionContext): void {
 
 function currentDataEncoding(): DataEncoding {
   return normalizeDataEncoding(vscode.workspace.getConfiguration('recordEditor').get<string>('dataEncoding', 'windows1252'));
+}
+
+/** Turns the selection in the last active text editor into values for new rows.
+ * A line selection is treated as one fixed-length record. A horizontal selection
+ * only includes the copybook fields that overlap the selected byte range. */
+function recordsFromEditorSelection(fields: ReturnType<typeof parseCopybook>, recordLength: number, encoding: DataEncoding): { values: string[]; selectedFields: number[] }[] {
+  const editor = !vscode.window.activeTextEditor?.selection.isEmpty
+    ? vscode.window.activeTextEditor
+    : vscode.window.visibleTextEditors.find(candidate => !candidate.selection.isEmpty);
+  if (!editor || editor.selection.isEmpty) throw new Error('Selecciona primero uno o varios registros en un editor de texto.');
+
+  const selection = editor.selection;
+  const lastLine = selection.end.line - (selection.end.character === 0 && selection.end.line > selection.start.line ? 1 : 0);
+  if (lastLine < selection.start.line) throw new Error('La selección no contiene registros.');
+
+  const selectionBytes = encodeText(editor.document.getText(selection).replace(/\r?\n/g, ''), encoding);
+  const completeFixedRecords = selectionBytes.length >= recordLength && selectionBytes.length % recordLength === 0
+    && selection.start.character % recordLength === 0 && selection.end.character % recordLength === 0;
+
+  const wholeLines = selection.start.character === 0 && (
+    selection.end.line > selection.start.line
+      ? selection.end.character === 0 || selection.end.character >= editor.document.lineAt(selection.end.line).text.length
+      : selection.end.character >= editor.document.lineAt(selection.start.line).text.length
+  );
+  const rangeStart = wholeLines ? 0 : selection.start.character;
+  const rangeEnd = wholeLines ? recordLength : Math.max(rangeStart + 1, selection.end.character);
+  const selectedFields: number[] = [];
+  let valueIndex = 0;
+  for (const field of fields) {
+    const occurrenceLength = Math.max(1, Math.floor(field.length / field.occurs));
+    for (let occurrence = 0; occurrence < field.occurs; occurrence++, valueIndex++) {
+      const start = field.start + occurrence * occurrenceLength;
+      const end = start + occurrenceLength;
+      if (wholeLines || completeFixedRecords || (start < rangeEnd && end > rangeStart)) selectedFields.push(valueIndex);
+    }
+  }
+  if (!selectedFields.length) throw new Error('La selección no coincide con ningún campo del copybook.');
+
+  const blank = encodeText(' ', encoding)[0] ?? 0x20;
+  const records: { values: string[]; selectedFields: number[] }[] = [];
+  if (completeFixedRecords) {
+    for (let offset = 0; offset < selectionBytes.length; offset += recordLength) {
+      records.push({ values: decodeRecord(selectionBytes.subarray(offset, offset + recordLength), fields, encoding).map(value => value.value), selectedFields });
+    }
+    return records;
+  }
+  for (let line = selection.start.line; line <= lastLine; line++) {
+    const text = editor.document.lineAt(line).text;
+    if (!text.length) continue;
+    const source = encodeText(text, encoding);
+    const record = Buffer.alloc(recordLength, blank);
+    source.copy(record, 0, 0, Math.min(source.length, recordLength));
+    const values = decodeRecord(record, fields, encoding).map(value => value.value);
+    records.push({ values, selectedFields });
+  }
+  if (!records.length) throw new Error('La selección no contiene líneas con datos.');
+  return records;
 }
 
 async function selectDataEncoding(): Promise<void> {
@@ -393,6 +454,32 @@ async function openStructuredPreviewForFiles(dataUri: vscode.Uri, copybookUri: v
         panel.webview.postMessage({ command: 'searchResults', query, results: results.map(result => ({ row: result.row, preview: result.values.slice(0, 4).join(' | ') })), limited: results.length === 500 });
       } catch (error) {
         vscode.window.showErrorMessage(`No se pudo completar la búsqueda global: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return;
+    }
+    if (message.command === 'insertEditorSelection') {
+      try {
+        const records = recordsFromEditorSelection(fields, recordLength, dataEncoding);
+        panel.webview.postMessage({ command: 'insertEditorSelection', records });
+        vscode.window.showInformationMessage(`${records.length} registro(s) preparado(s) desde la selección.`);
+      } catch (error) {
+        vscode.window.showWarningMessage(`No se pudo insertar la selección: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return;
+    }
+    if (message.command === 'readClipboard') {
+      try {
+        panel.webview.postMessage({ command: 'clipboardText', text: await vscode.env.clipboard.readText() });
+      } catch (error) {
+        vscode.window.showWarningMessage(`No se pudo leer el portapapeles: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return;
+    }
+    if (message.command === 'writeClipboard') {
+      try {
+        await vscode.env.clipboard.writeText(String(message.text ?? ''));
+      } catch (error) {
+        vscode.window.showWarningMessage(`No se pudo copiar al portapapeles: ${error instanceof Error ? error.message : String(error)}`);
       }
       return;
     }
@@ -678,6 +765,7 @@ function renderStructuredPanelV4(file: string, copybook: string, recordLength: n
     .replace('</style>', '.query-summary{display:flex;align-items:center;gap:10px;min-height:30px;margin:0 0 8px;padding:6px 10px;border:1px solid var(--vscode-panel-border);border-radius:5px;color:var(--vscode-descriptionForeground);font-size:12px;background:var(--vscode-sideBar-background)}.query-summary strong{color:var(--vscode-foreground)}.query-summary .query-state{flex:1}.query-summary button{width:auto;padding:4px 8px}.active-criteria{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 9px}.criteria-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 7px;border:1px solid var(--vscode-focusBorder);border-radius:12px;color:var(--vscode-foreground);background:var(--vscode-editor-background);font-size:11px}.criteria-chip.sort{border-color:var(--vscode-charts-blue)}.criteria-empty{color:var(--vscode-descriptionForeground);font-size:11px}</style>')
     .replace('</style>', '.query-summary,.active-criteria{display:none!important}</style>')
     .replace('</style>', 'tr.new-row td{background:color-mix(in srgb,var(--vscode-charts-green) 12%,var(--vscode-editor-background))}.new-row .row-number{color:var(--vscode-charts-green)}.new-row-label{color:var(--vscode-charts-green);font-size:10px;margin-left:5px}</style>')
+    .replace('</style>', 'td.cell-range{background:var(--vscode-list-activeSelectionBackground)!important}td.cell-range input{color:var(--vscode-list-activeSelectionForeground)!important;background:var(--vscode-list-activeSelectionBackground)!important;border-color:var(--vscode-list-activeSelectionForeground)!important;box-shadow:inset 0 0 0 1px var(--vscode-list-activeSelectionForeground)}.grid-context{position:fixed;z-index:50;display:none;min-width:142px;padding:5px;background:var(--vscode-menu-background);border:1px solid var(--vscode-menu-border);box-shadow:0 5px 16px #0008}.grid-context.open{display:block}.grid-context button{width:100%;padding:7px 10px;border:0;text-align:left;color:var(--vscode-menu-foreground);background:transparent;font:inherit;cursor:pointer}.grid-context button:hover{background:var(--vscode-menu-selectionBackground);color:var(--vscode-menu-selectionForeground)}</style>')
     .replace('<div class="issues" id="issues">', '<div class="query-summary"><span id="queryState" class="query-state"><strong>Vista completa</strong> · ${totalRecords.toLocaleString()} registros</span><button class="button secondary" id="resetView">Restablecer vista</button></div><div id="activeCriteria" class="active-criteria"></div><div class="issues" id="issues">')
      .replace('<select id="filterMode"', '<button class="button secondary" id="filterButton">Filtros</button><select id="filterMode"')
      .replace('</style>', '.filter-modal{display:none;position:fixed;inset:0;z-index:20;padding:20px;background:var(--vscode-editor-background);color:var(--vscode-foreground)}.filter-modal.open{display:block}.filter-modal h2{margin:0 0 5px;font-size:18px}.filter-modal .filter-subtitle{margin:0 0 14px;color:var(--vscode-descriptionForeground)}.filter-layout{display:grid;grid-template-columns:220px 1fr;gap:14px;height:calc(100vh - 145px)}.filter-fields,.filter-rules{min-height:0;overflow:auto;padding:10px;border:1px solid var(--vscode-panel-border);border-radius:5px;background:var(--vscode-sideBar-background)}.filter-fields h3,.filter-rules h3{margin:0 0 8px;font-size:12px}.filter-field{display:flex;align-items:center;gap:7px;padding:4px 0;font-size:12px}.filter-field label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.filter-rule{display:grid;grid-template-columns:28px minmax(130px,1fr) 92px minmax(100px,1fr) 28px;gap:6px;align-items:center;margin-bottom:6px}.filter-rule select,.filter-rule input{min-width:0;width:100%;padding:5px 6px;color:var(--vscode-input-foreground);background:var(--vscode-input-background);border:1px solid var(--vscode-input-border);border-radius:3px}.filter-rule .and{font-size:11px;color:var(--vscode-descriptionForeground)}.filter-rule .ignore{display:flex;align-items:center;justify-content:center}.filter-rule .remove{padding:3px;color:var(--vscode-descriptionForeground);background:transparent;border:0}.filter-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}.filter-actions button{width:auto}.filter-add{margin-top:6px;width:auto}.sort-menu{display:none!important}.sort-rule{display:grid;grid-template-columns:32px minmax(180px,1fr) 110px 32px;gap:8px;align-items:center;margin-bottom:7px}.sort-rule select{min-width:0;width:100%;padding:6px;color:var(--vscode-input-foreground);background:var(--vscode-input-background);border:1px solid var(--vscode-input-border);border-radius:3px}.sort-rule .priority{color:var(--vscode-descriptionForeground);font-size:11px}.sort-rule .ascending{display:flex;align-items:center;gap:5px;white-space:nowrap}.sort-rule .remove{padding:3px;color:var(--vscode-descriptionForeground);background:transparent;border:0}@media(max-width:700px){.filter-layout{grid-template-columns:1fr}.filter-fields{max-height:180px}.filter-rule{grid-template-columns:28px 1fr 90px 1fr 28px}.sort-rule{grid-template-columns:28px 1fr 95px 28px}} </style>')
@@ -722,6 +810,7 @@ function renderStructuredPanelV4(file: string, copybook: string, recordLength: n
     document.getElementById('validate').addEventListener('click',event=>{event.stopImmediatePropagation();saveAllRecords('validateRecords')},true);
     document.getElementById('save').addEventListener('click',event=>{event.stopImmediatePropagation();saveAllRecords('saveRecords')},true);
     window.addEventListener('message',event=>{if(event.data?.saved){newRows.length=0;dirty.clear();renderNewRows();document.getElementById('status').textContent='Sin cambios pendientes'}});
+    window.addEventListener('message',event=>{const data=event.data||{};if(data.command==='insertEditorSelection'){const records=Array.isArray(data.records)?data.records:[];records.forEach(record=>{const values=names.map(()=>''),selected=Array.isArray(record.selectedFields)?record.selectedFields:[];selected.forEach(index=>{if(Number.isInteger(index)&&index>=0&&index<values.length)values[index]=String(record.values?.[index]??'')});newRows.push({values,isNew:true})});renderNewRows();const first=document.querySelector('tr[data-new-row]:first-child input');if(first){first.focus();first.scrollIntoView({block:'center'})}document.getElementById('status').textContent=records.length+' registro(s) insertado(s), pendientes de guardar'}});
     window.addEventListener('message',event=>{if(event.data?.saved){savedTotal=event.data.total??savedTotal;requestWholeFile()}});
     const queryState=document.getElementById('queryState'),activeCriteria=document.getElementById('activeCriteria');if(queryState)queryState.innerHTML='<strong>Vista completa</strong> · '+viewTotal.toLocaleString()+' registros';
     const operatorLabels={contains:'contiene',equals:'igual a',starts:'empieza por',empty:'está vacío',numeric:'es numérico'};
@@ -738,6 +827,29 @@ function renderStructuredPanelV4(file: string, copybook: string, recordLength: n
     document.getElementById('globalSearch').addEventListener('click',()=>{const searchValue=document.getElementById('search').value.trim(),selectedField=Number(document.getElementById('field').value),mode=filterModeControl.value;if(searchValue||mode==='empty'||mode==='numeric')requestWholeFile(searchValue,selectedField,mode)});
     document.getElementById('issues').addEventListener('click',event=>{const button=event.target.closest('button[data-goto]');if(button)load(Number(button.dataset.goto));});
     window.addEventListener('message',event=>{const data=event.data||{},box=document.getElementById('issues');if(data.command==='pageData'){setQueryState((data.total??viewTotal).toLocaleString()+' registros encontrados');renderActiveCriteria()}if(data.command==='searchResults'){box.innerHTML='<strong>Busqueda global: '+data.results.length+' resultado(s)'+(data.limited?' (limite 500)':'')+'</strong><ul>'+data.results.map(result=>'<li><button class="button secondary" data-goto="'+result.row+'">Registro '+(result.row+1)+'</button> '+h(result.preview)+'</li>').join('')+'</ul>';box.classList.add('visible');}});
+    const grid=document.getElementById('grid'),gridSelection={anchor:null,focus:null,dragging:false};
+    const cellFromTarget=target=>{const input=target&&target.closest?target.closest('input[data-field]'):null,row=input&&input.closest('tr[data-row]');return input&&row?{row:Number(row.dataset.row),field:Number(input.dataset.field),input}:null};
+    const displayedRows=()=>[...document.querySelectorAll('tr[data-row]')];
+    const selectedBounds=()=>{if(!gridSelection.anchor||!gridSelection.focus)return null;const displayed=displayedRows(),a=displayed.findIndex(row=>Number(row.dataset.row)===gridSelection.anchor.row),b=displayed.findIndex(row=>Number(row.dataset.row)===gridSelection.focus.row);if(a<0||b<0)return null;return {firstRow:Math.min(a,b),lastRow:Math.max(a,b),firstField:Math.min(gridSelection.anchor.field,gridSelection.focus.field),lastField:Math.max(gridSelection.anchor.field,gridSelection.focus.field)}};
+    const paintGridSelection=()=>{const bounds=selectedBounds();document.querySelectorAll('tr[data-row] input[data-field]').forEach(input=>{const cell=cellFromTarget(input),rowIndex=cell?displayedRows().findIndex(row=>Number(row.dataset.row)===cell.row):-1,selected=!!bounds&&rowIndex>=bounds.firstRow&&rowIndex<=bounds.lastRow&&cell.field>=bounds.firstField&&cell.field<=bounds.lastField;input.closest('td').classList.toggle('cell-range',selected)});};
+    const selectGridCell=(cell,extend=false)=>{if(!extend||!gridSelection.anchor)gridSelection.anchor={row:cell.row,field:cell.field};gridSelection.focus={row:cell.row,field:cell.field};paintGridSelection()};
+    const baseRender=render;render=()=>{baseRender();paintGridSelection()};
+    grid.addEventListener('pointerdown',event=>{if(event.button!==0)return;const cell=cellFromTarget(event.target);if(!cell)return;gridSelection.dragging=true;selectGridCell(cell,event.shiftKey);cell.input.focus()});
+    grid.addEventListener('pointermove',event=>{if(!gridSelection.dragging)return;const cell=cellFromTarget(event.target);if(cell)selectGridCell(cell,true)});
+    document.addEventListener('pointerup',()=>{gridSelection.dragging=false});
+    const pasteGridText=text=>{const matrix=String(text??'').replace(/\\r/g,'').split('\\n');if(matrix.length>1&&matrix[matrix.length-1]==='')matrix.pop();if(!matrix.length||!matrix.some(row=>row.length)){document.getElementById('status').textContent='El portapapeles está vacío';return}if(!gridSelection.anchor){const first=cellFromTarget(document.querySelector('tr[data-row] input[data-field]'));if(!first)return;selectGridCell(first)}const displayed=displayedRows(),origin=displayed.findIndex(row=>Number(row.dataset.row)===gridSelection.anchor.row),visibleFields=names.map((_,index)=>index).filter(index=>visible.has(index)),column=visibleFields.indexOf(gridSelection.anchor.field);let changes=0;matrix.forEach((line,rowOffset)=>line.split('\\t').forEach((value,columnOffset)=>{const targetRow=displayed[origin+rowOffset],fieldIndex=visibleFields[column+columnOffset];if(!targetRow||fieldIndex===undefined)return;const global=Number(targetRow.dataset.row),local=rowNumbers.indexOf(global);if(local<0||!rows[local])return;const values=dirty.get(global)||rows[local].map(entry=>entry.value);values[fieldIndex]=value;dirty.set(global,values);changes++}));if(!changes){document.getElementById('status').textContent='No hay espacio visible para pegar esos datos';return}render();document.getElementById('status').textContent=changes+' celda(s) pegada(s). Cambios pendientes: '+dirty.size};
+    const copyGridRange=()=>{const bounds=selectedBounds();if(!bounds)return '';const fieldIndexes=names.map((_,index)=>index).filter(index=>visible.has(index)&&index>=bounds.firstField&&index<=bounds.lastField);return displayedRows().slice(bounds.firstRow,bounds.lastRow+1).map(row=>{const global=Number(row.dataset.row),local=rowNumbers.indexOf(global),values=dirty.get(global)||(rows[local]||[]).map(entry=>entry.value);return fieldIndexes.map(index=>String(values[index]??'')).join('\\t')}).join('\\r\\n')};
+    document.addEventListener('copy',event=>{const text=copyGridRange();if(!text)return;event.preventDefault();event.clipboardData?.setData('text/plain',text);vscode.postMessage({command:'writeClipboard',text});document.getElementById('status').textContent='Rango copiado al portapapeles'} ,true);
+    const pasteNewRows=(text,startRow=0,startField=0)=>{const matrix=String(text??'').replace(/\\r/g,'').split('\\n');if(matrix.length>1&&matrix[matrix.length-1]==='')matrix.pop();if(!matrix.length||!matrix.some(row=>row.length))return;matrix.forEach((line,rowIndex)=>{const newRowIndex=startRow+rowIndex;while(!newRows[newRowIndex])newRows.push({values:names.map(()=>''),isNew:true});line.split('\\t').forEach((value,fieldIndex)=>{const targetField=startField+fieldIndex;if(targetField<names.length)newRows[newRowIndex].values[targetField]=value})});renderNewRows();document.getElementById('status').textContent=matrix.length+' registro(s) nuevo(s) pegado(s), pendientes de guardar'};
+    document.addEventListener('paste',event=>{const text=event.clipboardData?.getData('text');if(text===undefined)return;event.preventDefault();const newInput=event.target&&event.target.closest?event.target.closest('input[data-new-field]'):null;if(newInput){const newRow=newInput.closest('tr[data-new-row]');pasteNewRows(text,Number(newRow?.dataset.newRow)||0,Number(newInput.dataset.newField)||0)}else pasteGridText(text)},true);
+    const context=document.createElement('div');let newPasteTarget=null;context.className='grid-context';context.innerHTML='<button type="button" id="gridPaste">Pegar</button>';document.body.appendChild(context);
+    const closeContext=()=>context.classList.remove('open');
+    grid.addEventListener('contextmenu',event=>{const cell=cellFromTarget(event.target);if(!cell)return;event.preventDefault();newPasteTarget=null;selectGridCell(cell);context.style.left=event.clientX+'px';context.style.top=event.clientY+'px';context.classList.add('open')});
+    document.addEventListener('contextmenu',event=>{const input=event.target&&event.target.closest?event.target.closest('input[data-new-field]'):null;if(!input)return;const row=input.closest('tr[data-new-row]');if(!row)return;event.preventDefault();newPasteTarget={row:Number(row.dataset.newRow),field:Number(input.dataset.newField)};context.style.left=event.clientX+'px';context.style.top=event.clientY+'px';context.classList.add('open')});
+    context.querySelector('#gridPaste').addEventListener('click',()=>{closeContext();vscode.postMessage({command:'readClipboard'})});
+    document.addEventListener('click',event=>{if(!context.contains(event.target))closeContext()});
+    window.addEventListener('message',event=>{if(event.data?.command==='clipboardText'){if(newPasteTarget){pasteNewRows(event.data.text,newPasteTarget.row,newPasteTarget.field);newPasteTarget=null}else pasteGridText(event.data.text)}});
+    paintGridSelection();
   </script></body>`);
 }
 
@@ -866,6 +978,126 @@ async function scanCharacters(): Promise<void> {
   const channel = vscode.window.createOutputChannel('Record Editor');
   channel.clear(); channel.appendLine(`Caracteres encontrados en ${document.fileName}:`); findings.forEach(item => channel.appendLine(item)); channel.show(true);
   vscode.window.showWarningMessage(`Se encontraron ${findings.length} caracteres fuera de ASCII.`);
+}
+
+async function convertCsvToCobol(): Promise<void> {
+  const csv = await vscode.window.showOpenDialog({ canSelectMany: false, title: 'Selecciona el CSV de origen', openLabel: 'Usar CSV', filters: { 'CSV': ['csv', 'txt'], 'Todos los archivos': ['*'] } });
+  if (!csv?.[0]) return;
+  const copybook = await vscode.window.showOpenDialog({ canSelectMany: false, title: 'Selecciona el copybook COBOL', openLabel: 'Usar copybook', filters: { 'Copybooks COBOL': ['cpy', 'cbl', 'cob', 'copybook'], 'Todos los archivos': ['*'] } });
+  if (!copybook?.[0]) return;
+  const fields = parseCopybookWithCopies(copybook[0].fsPath, decodeCopybookText(await vscode.workspace.fs.readFile(copybook[0])));
+  if (!fields.length) { vscode.window.showWarningMessage('No se encontraron campos utilizables en el copybook.'); return; }
+  const source = Buffer.from(await vscode.workspace.fs.readFile(csv[0])).toString('utf8').replace(/^\uFEFF/, '');
+  const table = parseCsv(source);
+  if (table.length < 2) { vscode.window.showWarningMessage('El CSV debe contener cabecera y al menos una fila de datos.'); return; }
+  const [header, ...rows] = table;
+  const columns = mapCsvColumns(fields, header);
+  const unmapped = fields.filter(field => !field.filler && columns.get(normalizeCsvName(field.name)) === undefined).map(field => field.name);
+  if (unmapped.length) {
+    const proceed = await vscode.window.showWarningMessage(`${unmapped.length} campos del copybook no tienen columna CSV y se rellenarán en blanco.`, 'Continuar', 'Cancelar');
+    if (proceed !== 'Continuar') return;
+  }
+  const output = await vscode.window.showSaveDialog({ title: 'Guardar fichero COBOL', defaultUri: vscode.Uri.file(`${csv[0].fsPath}.dat`), saveLabel: 'Convertir' });
+  if (!output) return;
+  const encoding = currentDataEncoding();
+  const recordLength = fields.reduce((max, field) => Math.max(max, field.start + field.length), 0);
+  const errors: string[] = [];
+  let truncated = 0;
+  const records = rows.map((row, rowIndex) => {
+    const values = fields.flatMap(field => Array.from({ length: field.occurs }, () => {
+      const sourceValue = field.filler ? '' : (row[columns.get(normalizeCsvName(field.name)) ?? -1] ?? '');
+      const fitted = fitCsvValue(sourceValue, field);
+      if (fitted.length < String(sourceValue).trimEnd().length) truncated++;
+      return fitted;
+    }));
+    const issues = validateRecordValues(fields, values, encoding);
+    issues.forEach(issue => errors.push(`Fila ${rowIndex + 2}, ${issue.field}: ${issue.message}`));
+    return Buffer.from(encodeRecord(Buffer.alloc(recordLength), fields, values, encoding));
+  });
+  if (errors.length) { vscode.window.showErrorMessage(`Conversión cancelada: ${errors.length} error(es). ${errors[0]}`); return; }
+  await vscode.workspace.fs.writeFile(output, Buffer.concat(records.flatMap(record => [record, Buffer.from('\r\n')])));
+  vscode.window.showInformationMessage(`CSV convertido: ${basename(output.fsPath)} · ${records.length.toLocaleString()} registros de ${recordLength} bytes.${truncated ? ` Se recortaron ${truncated.toLocaleString()} valores de texto al ancho de la copybook.` : ''}`);
+}
+
+function normalizeCsvName(value: string): string { return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+function csvFieldVariants(name: string): string[] {
+  const normalized = normalizeCsvName(name);
+  const shortName = normalized.replace(/^WS\d*/, '');
+  const aliases: Record<string, string[]> = { PAN: ['TARJETA'], TXS: ['TXSENEECC'], NOMCOMERCIO: ['NOMBRECOMERCIO'], INTERESAVOLVER: ['INTERESADEVOLVER1707', 'INTERESADEVOLVER'], INSTERESCOMPLE: ['INTERESADEVOLVERCOMPLEMENTARIOFAFV2307', 'INTERESADEVOLVERCOMPLEMENTARIO'], MONTOTOT: ['MONTOTOTALADEVOLVER', 'MONTOTOTAL'], TOTGENERAL: ['TOTALGENERAL'] };
+  return [...new Set([normalized, shortName, ...(aliases[shortName] ?? [])])];
+}
+function mapCsvColumns(fields: ReturnType<typeof parseCopybook>, header: string[]): Map<string, number> {
+  const headers = header.map(normalizeCsvName); const result = new Map<string, number>();
+  for (const field of fields) {
+    if (field.filler) continue;
+    const key = normalizeCsvName(field.name), variants = csvFieldVariants(field.name);
+    let index = headers.findIndex(value => variants.includes(value));
+    if (index < 0) {
+      const candidates = headers.map((value, candidate) => ({ value, candidate, score: Math.max(...variants.map(variant => {
+        if (value === variant) return 10000;
+        if (value.startsWith(variant)) return 5000 - (value.length - variant.length);
+        if (variant.startsWith(value)) return 3000 - (variant.length - value.length);
+        return value.length >= 4 && value.includes(variant) ? 1000 - (value.length - variant.length) : -1;
+      })) })).filter(item => item.score >= 0).sort((left, right) => right.score - left.score);
+      if (candidates.length && (candidates.length === 1 || candidates[0].score > candidates[1].score)) index = candidates[0].candidate;
+    }
+    if (index >= 0) result.set(key, index);
+  }
+  return result;
+}
+function fitCsvValue(value: string, field: ReturnType<typeof parseCopybook>[number]): string {
+  const text = String(value ?? '');
+  const numeric = !!field.picture && /^[S9ZV*(),.+\-\d]+$/i.test(field.picture.replace(/\s+/g, ''));
+  if (numeric) {
+    const compact = text.trim().replace(/\s+/g, '');
+    // En CSV financieros, "-", vacío y N/A suelen representar importe cero.
+    if (!compact || /^-+$/.test(compact) || /^(N\/?A|NULL)$/i.test(compact)) return '';
+    const normalized = normalizeCsvNumber(compact);
+    const decimals = csvDecimalPlaces(field.picture);
+    // El CSV expresa importes humanos (2665), mientras PIC ...V99 guarda
+    // decimales implícitos. Explicitar .00 evita que se convierta en 26.65.
+    return decimals && normalized && !normalized.includes('.') ? `${normalized}.${'0'.repeat(decimals)}` : normalized;
+  }
+  if (field.usage !== 'DISPLAY') return text.trim();
+  const width = Math.max(1, Math.floor(field.length / field.occurs));
+  return text.trimEnd().slice(0, width);
+}
+function normalizeCsvNumber(value: string): string {
+  const negative = value.startsWith('-');
+  const digits = negative ? value.slice(1) : value;
+  const commas = (digits.match(/,/g) ?? []).length, dots = (digits.match(/\./g) ?? []).length;
+  if (commas && dots) {
+    const decimal = digits.lastIndexOf(',') > digits.lastIndexOf('.') ? ',' : '.';
+    const output = digits.replace(decimal === ',' ? /\./g : /,/g, '').replace(decimal, '.');
+    return `${negative ? '-' : ''}${output}`;
+  }
+  if (dots > 1 || commas > 1) return `${negative ? '-' : ''}${digits.replace(/[.,]/g, '')}`;
+  const separator = dots ? '.' : commas ? ',' : '';
+  if (!separator) return `${negative ? '-' : ''}${digits}`;
+  const fraction = digits.split(separator)[1] ?? '';
+  return `${negative ? '-' : ''}${fraction.length === 3 ? digits.replace(separator, '') : digits.replace(separator, '.')}`;
+}
+function csvDecimalPlaces(picture?: string): number {
+  const implied = picture?.replace(/\s+/g, '').toUpperCase().match(/V(.+)$/)?.[1];
+  if (!implied) return 0;
+  let count = 0;
+  for (const match of implied.matchAll(/[9Z*](?:\((\d+)\))?/g)) count += Number(match[1] ?? 1);
+  return count;
+}
+function parseCsv(source: string): string[][] {
+  const first = source.split(/\r?\n/, 1)[0] ?? '';
+  const delimiter = [';', ',', '\t', '|'].sort((a, b) => first.split(b).length - first.split(a).length)[0];
+  const rows: string[][] = []; let row: string[] = [], value = '', quoted = false;
+  for (let index = 0; index < source.length; index++) {
+    const char = source[index], next = source[index + 1];
+    if (char === '"' && quoted && next === '"') { value += '"'; index++; continue; }
+    if (char === '"') { quoted = !quoted; continue; }
+    if (char === delimiter && !quoted) { row.push(value); value = ''; continue; }
+    if ((char === '\n' || char === '\r') && !quoted) { if (char === '\r' && next === '\n') index++; row.push(value); if (row.some(cell => cell.length)) rows.push(row); row = []; value = ''; continue; }
+    value += char;
+  }
+  row.push(value); if (row.some(cell => cell.length)) rows.push(row);
+  return rows;
 }
 
 async function selectDocument(placeHolder: string): Promise<vscode.TextDocument | undefined> {
