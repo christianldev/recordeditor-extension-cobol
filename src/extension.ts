@@ -2,11 +2,12 @@ import * as vscode from 'vscode';
 import { Buffer } from 'node:buffer';
 import { basename, dirname, extname, join, relative, resolve as resolvePath, sep } from 'node:path';
 import { open as openFile, stat as statFile } from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
 import { parseCopybook } from './copybookParser';
+import { decodeCopybookText, parseCopybookWithCopies } from './copybookLoader';
 import { decodeRecord, encodeRecord, replaceRecord, splitRecords, validateRecordValues } from './recordDecoder';
 import { DataEncoding, encodeText, normalizeDataEncoding } from './dataEncoding';
 import { generateFromOracle, manageOracleProfiles } from './oracleGenerator';
+import { detectRecordDelimiter, detectRecordLayout, readRecordIndexes, readRecordPage } from './recordFile';
 
 type ProblemSeverity = 'error' | 'warning';
 interface RecordProblem { row: number; field: string; fieldIndex: number; message: string; severity: ProblemSeverity; }
@@ -32,6 +33,7 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
       if (message.command === 'selectData') await this.selectData();
       if (message.command === 'selectCopybook') await this.selectCopybook();
       if (message.command === 'openPreview') await this.openPreview();
+      if (message.command === 'createFromCopybook') await this.createFromCopybook();
       if (message.command === 'generateOracle') await generateFromOracle(this.context);
       if (message.command === 'convertCsv') await convertCsvToCobol();
       if (message.command === 'clear') {
@@ -80,6 +82,14 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
       return;
     }
     await openStructuredPreviewForFiles(this.dataUri, this.copybookUri);
+  }
+
+  private async createFromCopybook(): Promise<void> {
+    if (!this.copybookUri) {
+      vscode.window.showWarningMessage('Selecciona primero el copybook para crear un fichero nuevo.');
+      return;
+    }
+    await createFileFromCopybook(this.copybookUri);
   }
 
   private update(): void {
@@ -149,6 +159,7 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
         </div>
         <div class="actions">
           <button class="primary" id="open">Abrir vista interpretada</button>
+          <button class="secondary" id="create">Crear fichero nuevo desde copybook</button>
           <button class="secondary" id="oracle">Generar fichero desde Oracle</button>
           <button class="secondary" id="csv">Convertir CSV a fichero COBOL</button>
           <button class="secondary" id="clear">$(clear-all) Limpiar selección</button>
@@ -159,6 +170,7 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
           document.getElementById('data').addEventListener('click', () => vscode.postMessage({ command: 'selectData' }));
           document.getElementById('copybook').addEventListener('click', () => vscode.postMessage({ command: 'selectCopybook' }));
           document.getElementById('open').addEventListener('click', () => vscode.postMessage({ command: 'openPreview' }));
+          document.getElementById('create').addEventListener('click', () => vscode.postMessage({ command: 'createFromCopybook' }));
           document.getElementById('oracle').addEventListener('click', () => vscode.postMessage({ command: 'generateOracle' }));
           document.getElementById('csv').addEventListener('click', () => vscode.postMessage({ command: 'convertCsv' }));
           document.getElementById('clear').addEventListener('click', () => vscode.postMessage({ command: 'clear' }));
@@ -373,6 +385,73 @@ async function openProblemLocation(location: ProblemLocation): Promise<void> {
   await openStructuredPreviewForFiles(vscode.Uri.parse(location.dataUri), vscode.Uri.parse(location.copybookUri), location);
 }
 
+async function createFileFromCopybook(copybookUri: vscode.Uri): Promise<void> {
+  const encoding = currentDataEncoding();
+  const copybookText = decodeCopybookText(await vscode.workspace.fs.readFile(copybookUri));
+  const fields = parseCopybookWithCopies(copybookUri.fsPath, copybookText);
+  if (!fields.length) {
+    vscode.window.showWarningMessage('No se encontraron campos utilizables en el copybook.');
+    return;
+  }
+  const recordLength = fields.reduce((max, field) => Math.max(max, field.start + field.length), 0);
+  const valueFields = fields.flatMap(field => Array.from({ length: field.occurs }, (_, occurrence) => ({
+    name: field.occurs > 1 ? `${field.name}[${occurrence + 1}]` : field.name,
+    picture: field.picture ?? '',
+    usage: field.usage,
+    length: Math.max(1, Math.floor(field.length / field.occurs))
+  })));
+  const fieldData = JSON.stringify(valueFields).replace(/</g, '\\u003c');
+  const nonce = `${Date.now()}${Math.random().toString(16).slice(2)}`;
+  const panel = vscode.window.createWebviewPanel('recordEditorCreateFile', `Record Editor: Nuevo ${basename(copybookUri.fsPath)}`, vscode.ViewColumn.Active, { enableScripts: true });
+  panel.webview.html = `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'"><style>:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;padding:22px;color:var(--vscode-foreground);background:var(--vscode-editor-background);font-family:var(--vscode-font-family)}h1{margin:0;font-size:22px}.intro{margin:7px 0 18px;color:var(--vscode-descriptionForeground)}.meta{display:flex;gap:18px;flex-wrap:wrap;margin-bottom:16px;padding:10px 12px;border:1px solid var(--vscode-panel-border);border-radius:7px;background:var(--vscode-sideBar-background);font-size:12px}.meta strong{display:block;margin-bottom:3px;color:var(--vscode-descriptionForeground);font-size:10px;text-transform:uppercase}.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}.field{min-width:0;padding:9px;border:1px solid var(--vscode-panel-border);border-radius:6px;background:var(--vscode-sideBar-background)}label{display:block;font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}small{display:block;margin:3px 0 7px;color:var(--vscode-descriptionForeground);font-family:var(--vscode-editor-font-family);font-size:10px}input{width:100%;padding:7px 8px;border:1px solid var(--vscode-input-border);border-radius:4px;color:var(--vscode-input-foreground);background:var(--vscode-input-background);font:inherit}.actions{position:sticky;bottom:0;display:flex;align-items:center;gap:8px;margin:18px -22px -22px;padding:13px 22px;background:var(--vscode-editorGroupHeader-tabsBackground);border-top:1px solid var(--vscode-panel-border)}button{padding:8px 12px;border:1px solid var(--vscode-button-border,transparent);border-radius:4px;color:var(--vscode-button-foreground);background:var(--vscode-button-background);font:inherit;cursor:pointer}button.secondary{color:var(--vscode-foreground);background:var(--vscode-input-background);border-color:var(--vscode-input-border)}#count{margin-left:auto;color:var(--vscode-descriptionForeground);font-size:12px}.issues{display:none;margin:0 0 14px;padding:9px 12px;border-left:3px solid var(--vscode-errorForeground);background:var(--vscode-textBlockQuote-background)}.issues.show{display:block}.issues ul{margin:5px 0 0;padding-left:20px}</style></head><body><h1>Crear fichero desde copybook</h1><p class="intro">Completa un registro campo por campo y pulsa <strong>Añadir registro</strong>. Al guardar se creará un fichero nuevo.</p><div class="meta"><div><strong>Copybook</strong>${escapeHtml(basename(copybookUri.fsPath))}</div><div><strong>Longitud por registro</strong>${recordLength} bytes</div><div><strong>Codificación</strong>${escapeHtml(encoding)}</div></div><div id="issues" class="issues"></div><main id="form" class="form"></main><footer class="actions"><button id="add">Añadir registro</button><button id="undo" class="secondary">Quitar último</button><button id="save" class="secondary">Guardar fichero…</button><span id="count">0 registros preparados</span></footer><script nonce="${nonce}">const vscode=acquireVsCodeApi(),fields=${fieldData},form=document.getElementById('form'),issues=document.getElementById('issues');form.innerHTML=fields.map((field,index)=>'<div class="field"><label title="'+field.name+'">'+field.name+'</label><small>'+field.picture+' · '+field.usage+' · '+field.length+' bytes</small><input data-field="'+index+'" autocomplete="off"></div>').join('');const values=()=>[...form.querySelectorAll('input')].map(input=>input.value);const clear=()=>form.querySelectorAll('input').forEach(input=>input.value='');const status=count=>document.getElementById('count').textContent=count+' registro(s) preparado(s)';document.getElementById('add').addEventListener('click',()=>vscode.postMessage({command:'addRecord',values:values()}));document.getElementById('undo').addEventListener('click',()=>vscode.postMessage({command:'removeLast'}));document.getElementById('save').addEventListener('click',()=>vscode.postMessage({command:'saveFile'}));form.addEventListener('keydown',event=>{if(event.key==='Enter'&&event.ctrlKey){event.preventDefault();vscode.postMessage({command:'addRecord',values:values()})}});window.addEventListener('message',event=>{const data=event.data||{};if(data.command==='added'){clear();status(data.count);form.querySelector('input')?.focus();issues.className='issues'}if(data.command==='count'){status(data.count)}if(data.command==='issues'){issues.innerHTML='<strong>Revisa estos campos:</strong><ul>'+data.issues.map(issue=>'<li>'+issue.field+': '+issue.message+'</li>').join('')+'</ul>';issues.className='issues show'}if(data.command==='saved'){status(0);clear();issues.className='issues'}});form.querySelector('input')?.focus();</script></body></html>`;
+  panel.webview.html = renderCreateFileTableV2(copybookUri, recordLength, encoding, fieldData, nonce);
+
+  const records: string[][] = [];
+  panel.webview.onDidReceiveMessage(async message => {
+    if (message.command === 'addRecords') {
+      const newRecords: string[][] = Array.isArray(message.records) ? message.records.map((record: unknown): string[] => Array.isArray(record) ? record.map((value: unknown) => String(value ?? '')) : []) : [];
+      const issues = newRecords.flatMap((values, row) => validateRecordValues(fields, values, encoding).map(issue => ({ ...issue, field: `Fila ${row + 1} · ${issue.field}` })));
+      if (issues.length) { panel.webview.postMessage({ command: 'issues', issues }); return; }
+      records.push(...newRecords);
+      panel.webview.postMessage({ command: 'added', count: records.length });
+      return;
+    }
+    if (message.command === 'addRecord') {
+      const values = Array.isArray(message.values) ? message.values.map((value: unknown) => String(value ?? '')) : [];
+      const issues = validateRecordValues(fields, values, encoding);
+      if (issues.length) { panel.webview.postMessage({ command: 'issues', issues }); return; }
+      records.push(values);
+      panel.webview.postMessage({ command: 'added', count: records.length });
+      return;
+    }
+    if (message.command === 'removeLast') {
+      records.pop();
+      panel.webview.postMessage({ command: 'count', count: records.length });
+      return;
+    }
+    if (message.command !== 'saveFile') return;
+    if (!records.length) { vscode.window.showWarningMessage('Añade al menos un registro antes de guardar.'); return; }
+    const output = await vscode.window.showSaveDialog({ title: 'Guardar fichero COBOL nuevo', defaultUri: vscode.Uri.file(join(dirname(copybookUri.fsPath), `${basename(copybookUri.fsPath)}.dat`)), saveLabel: 'Crear fichero' });
+    if (!output) return;
+    const separator = Buffer.from('\r\n');
+    const bytes = records.flatMap(values => [Buffer.from(encodeRecord(Buffer.alloc(recordLength), fields, values, encoding)), separator]);
+    await vscode.workspace.fs.writeFile(output, Buffer.concat(bytes));
+    records.length = 0;
+    panel.webview.postMessage({ command: 'saved' });
+    vscode.window.showInformationMessage(`Fichero creado: ${basename(output.fsPath)} · ${bytes.length / 2} registro(s).`);
+  });
+}
+
+function renderCreateFileTable(copybookUri: vscode.Uri, recordLength: number, encoding: DataEncoding, fieldData: string, nonce: string): string {
+  const copybookName = escapeHtml(basename(copybookUri.fsPath));
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'"><style>:root{color-scheme:dark}*{box-sizing:border-box}body{height:100vh;display:flex;flex-direction:column;margin:0;padding:20px;color:var(--vscode-foreground);background:var(--vscode-editor-background);font-family:var(--vscode-font-family)}h1{margin:0;font-size:21px}.intro{margin:6px 0 14px;color:var(--vscode-descriptionForeground)}.meta{display:flex;gap:22px;flex-wrap:wrap;padding:9px 11px;margin-bottom:12px;border:1px solid var(--vscode-panel-border);border-radius:6px;background:var(--vscode-sideBar-background);font-size:12px}.meta strong{display:block;color:var(--vscode-descriptionForeground);font-size:10px;text-transform:uppercase}.issues{display:none;margin-bottom:10px;padding:9px 12px;border-left:3px solid var(--vscode-errorForeground);background:var(--vscode-textBlockQuote-background)}.issues.show{display:block}.issues ul{margin:4px 0 0;padding-left:20px}.table-wrap{flex:1;min-height:140px;overflow:auto;border:1px solid var(--vscode-panel-border);border-radius:6px}table{border-collapse:separate;border-spacing:0;min-width:max-content;width:100%}th{position:sticky;top:0;z-index:1;padding:8px 9px;background:var(--vscode-editorGroupHeader-tabsBackground);border-bottom:1px solid var(--vscode-panel-border);text-align:left;white-space:nowrap;font-size:12px}th small{display:block;margin-top:3px;color:var(--vscode-descriptionForeground);font-weight:400;font-family:var(--vscode-editor-font-family);font-size:10px}td{padding:4px 6px;border-bottom:1px solid var(--vscode-panel-border)}td:first-child,th:first-child{position:sticky;left:0;z-index:2;min-width:44px;text-align:right;background:var(--vscode-editorGroupHeader-tabsBackground)}input{min-width:132px;width:100%;padding:6px 7px;border:1px solid var(--vscode-input-border);border-radius:3px;color:var(--vscode-input-foreground);background:var(--vscode-input-background);font:inherit}.actions{display:flex;align-items:center;gap:8px;padding-top:12px}button{padding:8px 11px;border:1px solid var(--vscode-button-border,transparent);border-radius:4px;color:var(--vscode-button-foreground);background:var(--vscode-button-background);font:inherit;cursor:pointer}button.secondary{color:var(--vscode-foreground);background:var(--vscode-input-background);border-color:var(--vscode-input-border)}#count{margin-left:auto;color:var(--vscode-descriptionForeground);font-size:12px}</style></head><body><h1>Crear fichero desde copybook</h1><p class="intro">Añade filas y completa los campos directamente en la tabla. Las filas se validan antes de agregarlas al fichero.</p><div class="meta"><div><strong>Copybook</strong>${copybookName}</div><div><strong>Longitud</strong>${recordLength} bytes por registro</div><div><strong>Codificación</strong>${escapeHtml(encoding)}</div></div><div id="issues" class="issues"></div><div class="table-wrap"><table><thead id="head"></thead><tbody id="body"></tbody></table></div><footer class="actions"><button id="addRow" class="secondary">+ Nueva fila</button><button id="removeRow" class="secondary">Quitar fila</button><button id="addRecords">Añadir registros</button><button id="undo" class="secondary">Quitar último añadido</button><button id="save" class="secondary">Guardar fichero…</button><span id="count">0 registros preparados</span></footer><script nonce="${nonce}">const vscode=acquireVsCodeApi(),fields=${fieldData},head=document.getElementById('head'),body=document.getElementById('body'),issues=document.getElementById('issues');let rows=[fields.map(()=> '')];const h=value=>String(value??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');const render=()=>{head.innerHTML='<tr><th>#</th>'+fields.map(field=>'<th title="'+h(field.name)+'">'+h(field.name)+'<small>'+h(field.picture)+' · '+h(field.usage)+'</small></th>').join('')+'</tr>';body.innerHTML=rows.map((values,row)=>'<tr><td>'+ (row+1) +'</td>'+values.map((value,column)=>'<td><input data-row="'+row+'" data-column="'+column+'" value="'+h(value)+'"></td>').join('')+'</tr>').join('');body.querySelectorAll('input').forEach(input=>input.addEventListener('input',event=>{rows[Number(event.target.dataset.row)][Number(event.target.dataset.column)]=event.target.value}));};const status=count=>document.getElementById('count').textContent=count+' registro(s) preparado(s)';document.getElementById('addRow').addEventListener('click',()=>{rows.push(fields.map(()=>''));render();body.querySelector('tr:last-child input')?.focus()});document.getElementById('removeRow').addEventListener('click',()=>{if(rows.length>1){rows.pop();render()}});document.getElementById('addRecords').addEventListener('click',()=>vscode.postMessage({command:'addRecords',records:rows}));document.getElementById('undo').addEventListener('click',()=>vscode.postMessage({command:'removeLast'}));document.getElementById('save').addEventListener('click',()=>vscode.postMessage({command:'saveFile'}));document.addEventListener('keydown',event=>{if(event.ctrlKey&&event.key==='Enter'){event.preventDefault();vscode.postMessage({command:'addRecords',records:rows)}});window.addEventListener('message',event=>{const data=event.data||{};if(data.command==='added'){rows=[fields.map(()=> '')];render();status(data.count);issues.className='issues';body.querySelector('input')?.focus()}if(data.command==='count')status(data.count);if(data.command==='issues'){issues.innerHTML='<strong>Revisa estos campos:</strong><ul>'+data.issues.map(issue=>'<li>'+h(issue.field)+': '+h(issue.message)+'</li>').join('')+'</ul>';issues.className='issues show'}if(data.command==='saved'){rows=[fields.map(()=> '')];render();status(0);issues.className='issues'}});render();body.querySelector('input')?.focus();</script></body></html>`;
+}
+
+function renderCreateFileTableV2(copybookUri: vscode.Uri, recordLength: number, encoding: DataEncoding, fieldData: string, nonce: string): string {
+  const copybookName = escapeHtml(basename(copybookUri.fsPath));
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'"><style>:root{color-scheme:dark}*{box-sizing:border-box}body{height:100vh;display:flex;flex-direction:column;margin:0;padding:18px;color:var(--vscode-foreground);background:var(--vscode-editor-background);font-family:var(--vscode-font-family)}h1{margin:0;font-size:21px}.intro{margin:6px 0 13px;color:var(--vscode-descriptionForeground)}.meta{display:flex;gap:22px;flex-wrap:wrap;padding:9px 11px;margin-bottom:11px;border:1px solid var(--vscode-panel-border);border-radius:6px;background:var(--vscode-sideBar-background);font-size:12px}.meta strong{display:block;color:var(--vscode-descriptionForeground);font-size:10px;text-transform:uppercase}.issues{display:none;margin-bottom:9px;padding:9px;border-left:3px solid var(--vscode-errorForeground);background:var(--vscode-textBlockQuote-background)}.issues.show{display:block}.table-wrap{flex:1;min-height:140px;overflow:auto;border:1px solid var(--vscode-panel-border);border-radius:6px}table{border-collapse:separate;border-spacing:0;min-width:max-content;width:100%}th{position:sticky;top:0;z-index:1;padding:8px;background:var(--vscode-editorGroupHeader-tabsBackground);border-bottom:1px solid var(--vscode-panel-border);text-align:left;white-space:nowrap;font-size:12px}th small{display:block;margin-top:3px;color:var(--vscode-descriptionForeground);font-weight:400;font-size:10px}td{padding:4px 6px;border-bottom:1px solid var(--vscode-panel-border)}td:first-child,th:first-child{position:sticky;left:0;z-index:2;min-width:42px;text-align:right;background:var(--vscode-editorGroupHeader-tabsBackground)}input{min-width:132px;width:100%;padding:6px;border:1px solid var(--vscode-input-border);border-radius:3px;color:var(--vscode-input-foreground);background:var(--vscode-input-background);font:inherit}.actions{display:flex;align-items:center;gap:8px;padding-top:12px}button{padding:8px 11px;border:1px solid var(--vscode-button-border,transparent);border-radius:4px;color:var(--vscode-button-foreground);background:var(--vscode-button-background);font:inherit;cursor:pointer}button.secondary{color:var(--vscode-foreground);background:var(--vscode-input-background);border-color:var(--vscode-input-border)}#count{margin-left:auto;color:var(--vscode-descriptionForeground);font-size:12px}</style></head><body><h1>Crear fichero desde copybook</h1><p class="intro">Añade filas y completa los campos directamente en la tabla.</p><div class="meta"><div><strong>Copybook</strong>${copybookName}</div><div><strong>Longitud</strong>${recordLength} bytes por registro</div><div><strong>Codificación</strong>${escapeHtml(encoding)}</div></div><div id="issues" class="issues"></div><div class="table-wrap"><table><thead id="head"></thead><tbody id="body"></tbody></table></div><div class="actions"><button id="newRow" class="secondary">+ Nueva fila</button><button id="dropRow" class="secondary">Quitar fila</button><button id="commit">Añadir registros</button><button id="undo" class="secondary">Quitar último añadido</button><button id="save" class="secondary">Guardar fichero…</button><span id="count">0 registros preparados</span></div><script nonce="${nonce}">const vscode=acquireVsCodeApi();const fields=${fieldData};const head=document.getElementById('head');const body=document.getElementById('body');const issues=document.getElementById('issues');let rows=[fields.map(function(){return ''})];function esc(value){return String(value||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}function render(){head.innerHTML='<tr><th>#</th>'+fields.map(function(field){return '<th>'+esc(field.name)+'<small>'+esc(field.picture)+' · '+esc(field.usage)+'</small></th>'}).join('')+'</tr>';body.innerHTML=rows.map(function(values,row){return '<tr><td>'+(row+1)+'</td>'+values.map(function(value,column){return '<td><input data-row="'+row+'" data-column="'+column+'" value="'+esc(value)+'"></td>'}).join('')+'</tr>'}).join('');Array.prototype.forEach.call(body.querySelectorAll('input'),function(input){input.addEventListener('input',function(event){rows[Number(event.target.dataset.row)][Number(event.target.dataset.column)]=event.target.value})})}function setCount(count){document.getElementById('count').textContent=count+' registro(s) preparado(s)'}document.getElementById('newRow').addEventListener('click',function(){rows.push(fields.map(function(){return ''}));render()});document.getElementById('dropRow').addEventListener('click',function(){if(rows.length>1){rows.pop();render()}});document.getElementById('commit').addEventListener('click',function(){vscode.postMessage({command:'addRecords',records:rows})});document.getElementById('undo').addEventListener('click',function(){vscode.postMessage({command:'removeLast'})});document.getElementById('save').addEventListener('click',function(){vscode.postMessage({command:'saveFile'})});window.addEventListener('message',function(event){const data=event.data||{};if(data.command==='added'){rows=[fields.map(function(){return ''})];render();setCount(data.count);issues.className='issues'}else if(data.command==='count'){setCount(data.count)}else if(data.command==='issues'){issues.innerHTML='<strong>Revisa estos campos:</strong><ul>'+data.issues.map(function(issue){return '<li>'+esc(issue.field)+': '+esc(issue.message)+'</li>'}).join('')+'</ul>';issues.className='issues show'}else if(data.command==='saved'){rows=[fields.map(function(){return ''})];render();setCount(0);issues.className='issues'}});render();</script></body></html>`;
+}
+
 async function openStructuredPreviewForFiles(dataUri: vscode.Uri, copybookUri: vscode.Uri, location?: ProblemLocation): Promise<void> {
   const copybook = [copybookUri];
   const dataEncoding = currentDataEncoding();
@@ -535,21 +614,6 @@ function renderStructuredPanelV2(file: string, copybook: string, recordLength: n
   </style></head><body><h1>Datos interpretados</h1><div class="subtitle" title="${escapeHtml(file)}">${escapeHtml(file)} · Copybook: ${escapeHtml(copybook)} · Longitud: ${recordLength} · Registros: ${decoded.length}</div><div class="toolbar"><input id="search" type="search" placeholder="Buscar campo o valor..." style="min-width:220px"><select id="field"><option value="-1">Todos los campos</option></select><label><input id="onlyErrors" type="checkbox"> Solo errores</label><button class="button secondary" id="columnsButton">Columnas</button><button class="button secondary" id="validate">✓ Validar</button><button class="button" id="save">Guardar cambios</button><span class="status" id="status">Sin cambios pendientes</span><div id="columns"></div></div><div class="issues" id="issues"></div><div class="table-wrap"><table id="grid" class="pin-1"><thead id="head"></thead><tbody id="body"></tbody></table></div><div class="pager"><button class="button secondary" id="prev">‹ Anterior</button><span id="pageInfo"></span><button class="button secondary" id="next">Siguiente ›</button><span>Ir a registro:</span><input id="goto" type="number" min="1" value="1" style="width:80px"><button class="button secondary" id="go">Ir</button><span>Fijar:</span><select id="pin"><option value="1">número</option><option value="2">número + 1ª columna</option><option value="3">número + 2 columnas</option></select></div><script>const vscode=acquireVsCodeApi();const data=${data};const names=${names};const recordErrors=${errors};const size=${pageSize};const dirty=new Map();const visible=new Set(names.map((_,i)=>i));let page=0;let query='';let field=-1;let onlyErrors=false;const h=value=>String(value??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');function matches(index){const values=data[index].map(v=>v.value);if(onlyErrors&&!recordErrors[index].length)return false;if(!query)return true;return field<0?values.some(v=>String(v).toLowerCase().includes(query)):String(values[field]??'').toLowerCase().includes(query);}function filtered(){return data.map((_,i)=>i).filter(matches)}function collect(){return [...dirty].map(([row,values])=>({row,values}))}function render(){const ids=filtered();const pages=Math.max(1,Math.ceil(ids.length/size));page=Math.min(page,pages-1);const shown=ids.slice(page*size,(page+1)*size);document.getElementById('head').innerHTML='<tr><th>#</th>'+names.map((name,i)=>visible.has(i)?'<th>'+h(name)+'</th>':'').join('')+'</tr>';document.getElementById('body').innerHTML=shown.map(index=>{const values=dirty.get(index)||data[index].map(v=>v.value);return '<tr data-row="'+index+'" class="'+(dirty.has(index)?'dirty':'')+'"><td class="row-number">'+(index+1)+'</td>'+values.map((value,i)=>visible.has(i)?'<td><input data-field="'+i+'" value="'+h(value)+'" title="'+h(data[index][i].usage)+'"></td>':'').join('')+'</tr>'}).join('')||'<tr><td>No hay registros para los filtros actuales.</td></tr>';document.querySelectorAll('tr[data-row] input').forEach(input=>input.addEventListener('input',event=>{const row=Number(event.target.closest('tr').dataset.row);const values=dirty.get(row)||data[row].map(v=>v.value);values[Number(event.target.dataset.field)]=event.target.value;dirty.set(row,values);event.target.closest('tr').classList.add('dirty');document.getElementById('status').textContent='Cambios pendientes: '+dirty.size;}));document.getElementById('pageInfo').textContent='Página '+(page+1)+' de '+pages+' · '+ids.length+' registro(s)';document.getElementById('prev').disabled=page===0;document.getElementById('next').disabled=page>=pages-1}function showIssues(list){const box=document.getElementById('issues');box.innerHTML=list.length?'<strong>Revisa estos campos:</strong><ul>'+list.map(issue=>'<li>Registro '+(issue.row+1)+', '+issue.field+': '+issue.message+'</li>').join('')+'</ul>':'<span>✓ Validación correcta</span>';box.classList.add('visible')}names.forEach((name,i)=>{document.getElementById('field').insertAdjacentHTML('beforeend','<option value="'+i+'">'+h(name)+'</option>');document.getElementById('columns').insertAdjacentHTML('beforeend','<label class="columns-label"><input type="checkbox" data-column="'+i+'" checked> '+h(name)+'</label>')});document.getElementById('search').addEventListener('input',e=>{query=e.target.value.toLowerCase();page=0;render()});document.getElementById('field').addEventListener('change',e=>{field=Number(e.target.value);page=0;render()});document.getElementById('onlyErrors').addEventListener('change',e=>{onlyErrors=e.target.checked;page=0;render()});document.getElementById('prev').addEventListener('click',()=>{page--;render()});document.getElementById('next').addEventListener('click',()=>{page++;render()});document.getElementById('go').addEventListener('click',()=>{const n=Math.max(1,Number(document.getElementById('goto').value)||1);const ids=filtered();const position=ids.indexOf(n-1);if(position>=0){page=Math.floor(position/size);render()}else{page=Math.floor((n-1)/size);render()}});document.getElementById('pin').addEventListener('change',e=>document.getElementById('grid').className='pin-'+e.target.value);document.getElementById('columnsButton').addEventListener('click',()=>document.getElementById('columns').classList.toggle('columns-open'));document.getElementById('columns').addEventListener('change',e=>{if(e.target.dataset.column!==undefined){const i=Number(e.target.dataset.column);e.target.checked?visible.add(i):visible.delete(i);render()}});document.getElementById('validate').addEventListener('click',()=>{const records=collect();if(records.length)vscode.postMessage({command:'validateRecords',records});});document.getElementById('save').addEventListener('click',()=>{const records=collect();if(records.length)vscode.postMessage({command:'saveRecords',records});});window.addEventListener('message',event=>showIssues(event.data.issues||[]));render();</script></body></html>`;
 }
 
-async function readRecordPage(filePath: string, recordLength: number, start: number, count: number): Promise<Uint8Array[]> {
-  const delimiterLength = await detectRecordDelimiter(filePath, recordLength);
-  const handle = await openFile(filePath, 'r');
-  try {
-    const stride = recordLength + delimiterLength;
-    const buffer = Buffer.alloc(stride * count);
-    const result = await handle.read(buffer, 0, buffer.length, start * stride);
-    const records: Uint8Array[] = [];
-    for (let offset = 0; offset + recordLength <= result.bytesRead; offset += stride) records.push(Buffer.from(buffer.subarray(offset, offset + recordLength)));
-    return records;
-  } finally {
-    await handle.close();
-  }
-}
-
 async function searchRecordsOnDisk(filePath: string, fields: ReturnType<typeof parseCopybook>, recordLength: number, totalRecords: number, encoding: DataEncoding, query: string, fieldIndex: number, filterMode: string, token: vscode.CancellationToken, report: (increment: number, message: string) => void): Promise<DiskSearchResult[]> {
   const exactMatch = query.startsWith('=');
   const normalizedQuery = (exactMatch ? query.slice(1) : query).toLowerCase();
@@ -649,61 +713,6 @@ async function queryRecordsOnDisk(filePath: string, fields: ReturnType<typeof pa
   }
   if (sortCriteria.length) matches.sort(compare);
   return matches;
-}
-
-async function readRecordIndexes(filePath: string, recordLength: number, indexes: number[]): Promise<Uint8Array[]> {
-  const delimiterLength = await detectRecordDelimiter(filePath, recordLength);
-  const stride = recordLength + delimiterLength;
-  const handle = await openFile(filePath, 'r');
-  try {
-    const records: Uint8Array[] = [];
-    for (const index of indexes) {
-      const buffer = Buffer.alloc(recordLength);
-      const result = await handle.read(buffer, 0, recordLength, index * stride);
-      if (result.bytesRead >= recordLength) records.push(Buffer.from(buffer));
-    }
-    return records;
-  } finally {
-    await handle.close();
-  }
-}
-
-async function detectRecordLayout(filePath: string, copybookRecordLength: number): Promise<{ recordLength: number; delimiterLength: number }> {
-  const handle = await openFile(filePath, 'r');
-  try {
-    const sample = Buffer.alloc(Math.min(1024 * 1024, Math.max(64 * 1024, copybookRecordLength + 2)));
-    const result = await handle.read(sample, 0, sample.length, 0);
-    const bytes = sample.subarray(0, result.bytesRead);
-    const firstLf = bytes.indexOf(0x0a);
-    if (firstLf > 0) {
-      const delimiterLength = bytes[firstLf - 1] === 0x0d ? 2 : 1;
-      const firstRecordLength = firstLf - (delimiterLength - 1);
-      const secondStart = firstLf + 1;
-      const secondLf = bytes.indexOf(0x0a, secondStart);
-      if (secondLf > secondStart) {
-        const secondRecordLength = secondLf - secondStart - (bytes[secondLf - 1] === 0x0d ? 1 : 0);
-        if (firstRecordLength === secondRecordLength && firstRecordLength > 0) {
-          return { recordLength: firstRecordLength, delimiterLength };
-        }
-      }
-    }
-    return { recordLength: copybookRecordLength, delimiterLength: 0 };
-  } finally {
-    await handle.close();
-  }
-}
-
-async function detectRecordDelimiter(filePath: string, recordLength: number): Promise<number> {
-  const handle = await openFile(filePath, 'r');
-  try {
-    const sample = Buffer.alloc(recordLength + 2);
-    const result = await handle.read(sample, 0, sample.length, 0);
-    if (result.bytesRead > recordLength && sample[recordLength] === 0x0a) return 1;
-    if (result.bytesRead > recordLength + 1 && sample[recordLength] === 0x0d && sample[recordLength + 1] === 0x0a) return 2;
-    return 0;
-  } finally {
-    await handle.close();
-  }
 }
 
 async function openRawInspection(): Promise<void> {
@@ -1116,29 +1125,4 @@ async function selectFileUri(placeHolder: string): Promise<vscode.Uri | undefine
 
 function escapeHtml(value: string): string { return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 
-function parseCopybookWithCopies(copybookPath: string, text: string): ReturnType<typeof parseCopybook> {
-  const folder = dirname(copybookPath);
-  return parseCopybook(text, {
-    copyResolver(copyName) {
-      const name = copyName.replace(/^['"]|['"]$/g, '');
-      const candidates = [name, `${name}.cpy`, `${name}.cbl`, `${name}.cob`, `${name}.copybook`].map(candidate => join(folder, candidate));
-      const file = candidates.find(candidate => existsSync(candidate));
-      return file ? decodeCopybookText(readFileSync(file)) : undefined;
-    }
-  });
-}
-
-function decodeCopybookText(bytes: Uint8Array): string {
-  const buffer = Buffer.from(bytes);
-  if (buffer[0] === 0xff && buffer[1] === 0xfe) return buffer.subarray(2).toString('utf16le');
-  if (buffer[0] === 0xfe && buffer[1] === 0xff) {
-    const swapped = Buffer.alloc(buffer.length - 2);
-    for (let index = 2; index + 1 < buffer.length; index += 2) { swapped[index - 2] = buffer[index + 1]; swapped[index - 1] = buffer[index]; }
-    return swapped.toString('utf16le');
-  }
-  if (buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) return buffer.subarray(3).toString('utf8');
-  const sample = buffer.subarray(0, Math.min(buffer.length, 200));
-  const nullBytes = sample.filter(byte => byte === 0).length;
-  return nullBytes > sample.length / 10 ? buffer.toString('utf16le') : buffer.toString('utf8');
-}
 export function deactivate(): void {}
