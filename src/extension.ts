@@ -4,8 +4,8 @@ import { basename, dirname, extname, join, relative, resolve as resolvePath, sep
 import { open as openFile, stat as statFile } from 'node:fs/promises';
 import { parseCopybook } from './copybookParser';
 import { decodeCopybookText, parseCopybookWithCopies } from './copybookLoader';
-import { decodeRecord, encodeRecord, validateRecordValues } from './recordDecoder';
-import { applyRecordChanges, RecordChange } from './recordMutation';
+import { decodeRecord, encodeRecord, splitRecords, validateRecordValues } from './recordDecoder';
+import { applyRecordChanges, RecordChange, writableValueIndexes } from './recordMutation';
 import { DataEncoding, encodeText, normalizeDataEncoding } from './dataEncoding';
 import { generateFromOracle, manageOracleProfiles } from './oracleGenerator';
 import { detectRecordDelimiter, detectRecordLayout, readRecordIndexes, readRecordPage } from './recordFile';
@@ -339,10 +339,18 @@ async function createFileFromCopybook(copybookUri: vscode.Uri): Promise<void> {
   panel.webview.html = renderCreateFilePanelHtml(copybookUri.fsPath, recordLength, encoding, valueFields);
 
   const records: string[][] = [];
+  const validateNewRecord = (values: string[]) => {
+    try {
+      const writable = writableValueIndexes(undefined, fields, values, encoding);
+      return validateRecordValues(fields, values, encoding, writable);
+    } catch (error) {
+      return [{ field: 'REDEFINES', message: error instanceof Error ? error.message : String(error), severity: 'error' as const }];
+    }
+  };
   panel.webview.onDidReceiveMessage(async message => {
     if (message.command === 'addRecords') {
       const newRecords: string[][] = Array.isArray(message.records) ? message.records.map((record: unknown): string[] => Array.isArray(record) ? record.map((value: unknown) => String(value ?? '')) : []) : [];
-      const issues = newRecords.flatMap((values, row) => validateRecordValues(fields, values, encoding).map(issue => ({ ...issue, field: `Fila ${row + 1} · ${issue.field}` })));
+      const issues = newRecords.flatMap((values, row) => validateNewRecord(values).map(issue => ({ ...issue, field: `Fila ${row + 1} · ${issue.field}` })));
       if (issues.length) { panel.webview.postMessage({ command: 'issues', issues }); return; }
       records.push(...newRecords);
       panel.webview.postMessage({ command: 'added', count: records.length });
@@ -350,7 +358,7 @@ async function createFileFromCopybook(copybookUri: vscode.Uri): Promise<void> {
     }
     if (message.command === 'addRecord') {
       const values = Array.isArray(message.values) ? message.values.map((value: unknown) => String(value ?? '')) : [];
-      const issues = validateRecordValues(fields, values, encoding);
+      const issues = validateNewRecord(values);
       if (issues.length) { panel.webview.postMessage({ command: 'issues', issues }); return; }
       records.push(values);
       panel.webview.postMessage({ command: 'added', count: records.length });
@@ -366,7 +374,10 @@ async function createFileFromCopybook(copybookUri: vscode.Uri): Promise<void> {
     const output = await vscode.window.showSaveDialog({ title: 'Guardar fichero COBOL nuevo', defaultUri: vscode.Uri.file(join(dirname(copybookUri.fsPath), `${basename(copybookUri.fsPath)}.dat`)), saveLabel: 'Crear fichero' });
     if (!output) return;
     const separator = Buffer.from('\r\n');
-    const bytes = records.flatMap(values => [Buffer.from(encodeRecord(Buffer.alloc(recordLength), fields, values, encoding)), separator]);
+    const bytes = records.flatMap(values => {
+      const writable = writableValueIndexes(undefined, fields, values, encoding);
+      return [Buffer.from(encodeRecord(Buffer.alloc(recordLength), fields, values, encoding, writable)), separator];
+    });
     await vscode.workspace.fs.writeFile(output, Buffer.concat(bytes));
     records.length = 0;
     panel.webview.postMessage({ command: 'saved' });
@@ -482,11 +493,17 @@ async function openStructuredPreviewForFiles(dataUri: vscode.Uri, copybookUri: v
     }
     if (message.command !== 'saveRecords' && message.command !== 'validateRecords') return;
     try {
+      const original = await vscode.workspace.fs.readFile(dataUri);
+      const currentRecords = splitRecords(original, recordLength, Number.MAX_SAFE_INTEGER);
       const issues: RecordProblem[] = [];
       for (const change of message.records) {
-        for (const issue of validateRecordValues(fields, change.values, dataEncoding)) {
+        const row = Number(change.row);
+        const sourceRecord = change.isNew ? undefined : currentRecords[row];
+        if (!change.isNew && !sourceRecord) throw new Error(`Registro ${row + 1} no encontrado.`);
+        const writable = writableValueIndexes(sourceRecord, fields, change.values, dataEncoding);
+        for (const issue of validateRecordValues(fields, change.values, dataEncoding, writable)) {
           const fieldIndex = fieldIndexForName(fields, issue.field);
-          issues.push({ row: Number(change.row), field: issue.field, fieldIndex, message: issue.message, severity: issue.severity ?? 'error' });
+          issues.push({ row, field: issue.field, fieldIndex, message: issue.message, severity: issue.severity ?? 'error' });
         }
       }
       publishProblems(dataUri, copybookUri, fields, message.records.map((change: { row: number }) => Number(change.row)), issues);
@@ -496,14 +513,13 @@ async function openStructuredPreviewForFiles(dataUri: vscode.Uri, copybookUri: v
         else vscode.window.showInformationMessage('Los cambios son válidos.');
         if (message.command === 'validateRecords' || issues.length) return;
       }
-      const original = await vscode.workspace.fs.readFile(dataUri);
       const mutation = applyRecordChanges(original, fields, recordLength, dataEncoding, delimiterLength, message.records as RecordChange[]);
       const saved = await safeReplaceFile(dataUri.fsPath, mutation.bytes, original);
       totalRecords += mutation.addedRecords;
       panel.webview.postMessage({ saved: true, added: mutation.addedRecords, total: totalRecords });
       vscode.window.showInformationMessage(`${message.records.length} registro(s) guardado(s). Backup: ${basename(saved.backupPath)}.`);
     } catch (error) {
-      vscode.window.showErrorMessage(`No se pudo guardar el registro: ${error instanceof Error ? error.message : String(error)}`);
+      vscode.window.showErrorMessage(`No se pudo validar o guardar el registro: ${error instanceof Error ? error.message : String(error)}`);
     }
   });
 }
@@ -783,9 +799,16 @@ async function convertCsvToCobol(): Promise<void> {
       if (fitted.length < String(sourceValue).trimEnd().length) truncated++;
       return fitted;
     }));
-    const issues = validateRecordValues(fields, values, encoding);
+    let writable: ReadonlySet<number>;
+    try {
+      writable = writableValueIndexes(undefined, fields, values, encoding);
+    } catch (error) {
+      errors.push(`Fila ${rowIndex + 2}, REDEFINES: ${error instanceof Error ? error.message : String(error)}`);
+      return Buffer.alloc(recordLength);
+    }
+    const issues = validateRecordValues(fields, values, encoding, writable);
     issues.forEach(issue => errors.push(`Fila ${rowIndex + 2}, ${issue.field}: ${issue.message}`));
-    return Buffer.from(encodeRecord(Buffer.alloc(recordLength), fields, values, encoding));
+    return Buffer.from(encodeRecord(Buffer.alloc(recordLength), fields, values, encoding, writable));
   });
   if (errors.length) { vscode.window.showErrorMessage(`Conversión cancelada: ${errors.length} error(es). ${errors[0]}`); return; }
   await vscode.workspace.fs.writeFile(output, Buffer.concat(records.flatMap(record => [record, Buffer.from('\r\n')])));

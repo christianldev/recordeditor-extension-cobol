@@ -14,14 +14,16 @@ export interface ValidationIssue {
   severity?: 'error' | 'warning';
 }
 
-export function validateRecordValues(fields: CopybookField[], values: string[], encoding: DataEncoding = 'windows1252'): ValidationIssue[] {
+export function validateRecordValues(fields: CopybookField[], values: string[], encoding: DataEncoding = 'windows1252', valueIndexes?: ReadonlySet<number>): ValidationIssue[] {
   if (encoding === 'binary') return [];
   const issues: ValidationIssue[] = [];
   let valueIndex = 0;
   for (const field of fields) {
     const occurrenceLength = Math.max(1, Math.floor(field.length / field.occurs));
     for (let occurrence = 0; occurrence < field.occurs; occurrence++) {
-      const value = String(values[valueIndex++] ?? '');
+      const currentValueIndex = valueIndex++;
+      const value = String(values[currentValueIndex] ?? '');
+      if (valueIndexes && !valueIndexes.has(currentValueIndex)) continue;
       const fieldName = field.occurs > 1 ? `${field.name}[${occurrence + 1}]` : field.name;
       const numeric = isNumericPicture(field.picture);
       if (numeric) {
@@ -67,13 +69,15 @@ export function decodeRecord(record: Uint8Array, fields: CopybookField[], encodi
   return values;
 }
 
-export function encodeRecord(record: Uint8Array, fields: CopybookField[], values: string[], encoding: DataEncoding = 'windows1252'): Uint8Array {
+export function encodeRecord(record: Uint8Array, fields: CopybookField[], values: string[], encoding: DataEncoding = 'windows1252', valueIndexes?: ReadonlySet<number>): Uint8Array {
   const output = Buffer.from(record);
   let valueIndex = 0;
   for (const field of fields) {
     const occurrenceLength = Math.max(1, Math.floor(field.length / field.occurs));
     for (let occurrence = 0; occurrence < field.occurs; occurrence++) {
-      const value = values[valueIndex++] ?? '';
+      const currentValueIndex = valueIndex++;
+      if (valueIndexes && !valueIndexes.has(currentValueIndex)) continue;
+      const value = values[currentValueIndex] ?? '';
       const encoded = encodeValue(value, field, occurrenceLength, encoding);
       output.set(encoded.slice(0, occurrenceLength), field.start + occurrence * occurrenceLength);
     }

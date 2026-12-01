@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decodeCopybookText } from './copybookLoader';
 import { parseCopybook } from './copybookParser';
-import { decodeRecord, encodeRecord } from './recordDecoder';
-import { applyRecordChanges } from './recordMutation';
+import { decodeRecord, encodeRecord, validateRecordValues } from './recordDecoder';
+import { applyRecordChanges, writableValueIndexes } from './recordMutation';
 import { detectRecordLayout, readRecordPage } from './recordFile';
 import { safeReplaceFile } from './safeFileWriter';
 
@@ -29,6 +29,30 @@ test('recordMutation edita y agrega registros sin escribir en disco', () => {
   ]);
   assert.equal(result.addedRecords, 1);
   assert.equal(result.bytes.toString('ascii'), 'UNO \r\nTWO \r\nTRES\r\n');
+});
+
+test('REDEFINES escribe solo la representación modificada', () => {
+  const fields = parseCopybook('01 REGISTRO.\n  05 TEXTO PIC X(4).\n  05 NUMERO REDEFINES TEXTO PIC 9(4).');
+  const original = Buffer.from('ABCD', 'ascii');
+  const textEdit = applyRecordChanges(original, fields, 4, 'ascii', 0, [{ row: 0, values: ['WXYZ', 'ABCD'] }]);
+  assert.equal(textEdit.bytes.toString('ascii'), 'WXYZ');
+  const textIndexes = writableValueIndexes(original, fields, ['WXYZ', 'ABCD'], 'ascii');
+  assert.deepEqual([...textIndexes], [0]);
+  assert.deepEqual(validateRecordValues(fields, ['WXYZ', 'ABCD'], 'ascii', textIndexes), []);
+  const numericEdit = applyRecordChanges(original, fields, 4, 'ascii', 0, [{ row: 0, values: ['ABCD', '1234'] }]);
+  assert.equal(numericEdit.bytes.toString('ascii'), '1234');
+});
+
+test('REDEFINES bloquea cambios simultáneos sobre los mismos bytes', () => {
+  const fields = parseCopybook('01 REGISTRO.\n  05 TEXTO PIC X(4).\n  05 NUMERO REDEFINES TEXTO PIC 9(4).');
+  assert.throws(
+    () => applyRecordChanges(Buffer.from('ABCD'), fields, 4, 'ascii', 0, [{ row: 0, values: ['WXYZ', '1234'] }]),
+    /REDEFINES en conflicto: TEXTO y NUMERO/
+  );
+  assert.throws(
+    () => writableValueIndexes(undefined, fields, ['NUEV', '5678'], 'ascii'),
+    /REDEFINES en conflicto/
+  );
 });
 
 test('recordFile detecta y pagina registros delimitados', async () => {

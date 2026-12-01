@@ -4,6 +4,7 @@ import { basename } from 'node:path';
 import { parseCopybook } from './copybookParser';
 import { encodeRecord, validateRecordValues } from './recordDecoder';
 import { DataEncoding, normalizeDataEncoding } from './dataEncoding';
+import { writableValueIndexes } from './recordMutation';
 
 interface OracleProfile {
   name: string;
@@ -151,12 +152,21 @@ async function generateFromOracleAutomatically(context: vscode.ExtensionContext)
         const values = fields.flatMap(field => Array.from({ length: field.occurs }, () => field.filler ? '' : oracleValue(source.get(normalizeName(selected.candidate.columns.get(normalizeName(field.name)) ?? '')), field.name)));
         return values;
       });
-      const issues = prepared.flatMap((values, row) => validateRecordValues(fields, values, encoding).map(issue => `Registro ${row + 1}, ${issue.field}: ${issue.message}`));
+      const writableRecords: ReadonlySet<number>[] = [];
+      const issues = prepared.flatMap((values, row) => {
+        try {
+          const writable = writableValueIndexes(undefined, fields, values, encoding);
+          writableRecords[row] = writable;
+          return validateRecordValues(fields, values, encoding, writable).map(issue => `Registro ${row + 1}, ${issue.field}: ${issue.message}`);
+        } catch (error) {
+          return [`Registro ${row + 1}, REDEFINES: ${error instanceof Error ? error.message : String(error)}`];
+        }
+      });
       if (issues.length) { vscode.window.showErrorMessage(`Validación bloqueó la generación: ${issues.length} error(es). ${issues[0]}`); return; }
       const preview = await vscode.window.showQuickPick([{ label: '$(check) Generar fichero', description: `${rows.length} registros válidos` }, ...prepared.slice(0, 10).map((values, index) => ({ label: `Registro ${index + 1}`, description: values.slice(0, 4).join(' | '), detail: values.join(' | ') }))], { title: `Vista previa: ${rows.length} registros válidos`, placeHolder: 'Selecciona “Generar fichero” para confirmar' });
       if (!preview || !preview.label.includes('Generar fichero')) return;
       progress.report({ message: `Convirtiendo ${rows.length.toLocaleString()} registros…` });
-      const contents = Buffer.concat(prepared.map(values => Buffer.from(encodeRecord(Buffer.alloc(recordLength), fields, values, encoding))));
+      const contents = Buffer.concat(prepared.map((values, row) => Buffer.from(encodeRecord(Buffer.alloc(recordLength), fields, values, encoding, writableRecords[row]))));
       if (!token.isCancellationRequested) { await vscode.workspace.fs.writeFile(output, contents); vscode.window.showInformationMessage(`Generado ${basename(output.fsPath)}: ${rows.length.toLocaleString()} registros desde ${selected.candidate.owner}.${selected.candidate.table}.`); }
     } catch (error) { vscode.window.showErrorMessage(`Oracle: ${error instanceof Error ? error.message : String(error)}`); }
     finally { await connection?.close().catch(() => undefined); }
