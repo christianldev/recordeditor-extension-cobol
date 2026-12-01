@@ -159,6 +159,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "check": "tsc --noEmit -p ./",
+    "test": "npm run compile && node --test out/core.test.js",
     "package": "vsce package"
   },
   "devDependencies": {

@@ -231,9 +231,10 @@ function validDate(value: string): boolean {
 
 export function splitRecords(bytes: Uint8Array, recordLength: number, maxRecords: number): Uint8Array[] {
   const data = Buffer.from(bytes);
+  const delimited = hasRecordDelimiterAtBoundary(data, recordLength);
   // Los ficheros binarios pueden contener 0x0A dentro de un campo. Si el
   // tamaño encaja con el layout, la longitud del copybook tiene prioridad.
-  if (recordLength > 0 && data.length % recordLength === 0) {
+  if (recordLength > 0 && !delimited && data.length % recordLength === 0) {
     const result: Uint8Array[] = [];
     for (let offset = 0; offset + recordLength <= data.length && result.length < maxRecords; offset += recordLength) {
       result.push(data.subarray(offset, offset + recordLength));
@@ -261,7 +262,7 @@ export function splitRecords(bytes: Uint8Array, recordLength: number, maxRecords
 /** Sustituye un registro sin reconstruir ni desplazar el resto del fichero. */
 export function replaceRecord(bytes: Uint8Array, recordLength: number, index: number, replacement: Uint8Array): Uint8Array {
   const data = Buffer.from(bytes);
-  if (recordLength > 0 && data.length % recordLength === 0) {
+  if (recordLength > 0 && !hasRecordDelimiterAtBoundary(data, recordLength) && data.length % recordLength === 0) {
     const start = index * recordLength;
     if (start < 0 || start + recordLength > data.length) throw new Error('Registro fuera de rango.');
     data.set(Buffer.from(replacement).subarray(0, recordLength), start);
@@ -284,4 +285,9 @@ export function replaceRecord(bytes: Uint8Array, recordLength: number, index: nu
     }
   }
   throw new Error('Registro fuera de rango.');
+}
+
+function hasRecordDelimiterAtBoundary(data: Buffer, recordLength: number): boolean {
+  if (recordLength <= 0 || data.length <= recordLength) return false;
+  return data[recordLength] === 0x0a || (data[recordLength] === 0x0d && data[recordLength + 1] === 0x0a);
 }
