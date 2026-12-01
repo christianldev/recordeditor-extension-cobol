@@ -4,7 +4,8 @@ import { basename, dirname, extname, join, relative, resolve as resolvePath, sep
 import { open as openFile, stat as statFile } from 'node:fs/promises';
 import { parseCopybook } from './copybookParser';
 import { decodeCopybookText, parseCopybookWithCopies } from './copybookLoader';
-import { decodeRecord, encodeRecord, replaceRecord, splitRecords, validateRecordValues } from './recordDecoder';
+import { decodeRecord, encodeRecord, validateRecordValues } from './recordDecoder';
+import { applyRecordChanges, RecordChange } from './recordMutation';
 import { DataEncoding, encodeText, normalizeDataEncoding } from './dataEncoding';
 import { generateFromOracle, manageOracleProfiles } from './oracleGenerator';
 import { detectRecordDelimiter, detectRecordLayout, readRecordIndexes, readRecordPage } from './recordFile';
@@ -579,25 +580,11 @@ async function openStructuredPreviewForFiles(dataUri: vscode.Uri, copybookUri: v
         if (message.command === 'validateRecords' || issues.length) return;
       }
       const original = await vscode.workspace.fs.readFile(dataUri);
-      const current = splitRecords(original, recordLength, Number.MAX_SAFE_INTEGER);
-      let output = original;
-      for (const change of message.records) {
-        if (change.isNew) continue;
-        const row = Number(change.row);
-        if (!current[row]) throw new Error(`Registro ${row + 1} no encontrado.`);
-        const edited = encodeRecord(current[row], fields, change.values, dataEncoding);
-        output = replaceRecord(output, recordLength, row, edited);
-      }
-      const newRecords = message.records.filter((change: { isNew?: boolean }) => change.isNew);
-      if (newRecords.length) {
-        const separator = delimiterLength === 2 ? Buffer.from([0x0d, 0x0a]) : delimiterLength === 1 ? Buffer.from([0x0a]) : Buffer.alloc(0);
-        const additions = newRecords.map((change: { values: string[] }) => Buffer.concat([Buffer.from(encodeRecord(Buffer.alloc(recordLength), fields, change.values, dataEncoding)), separator]));
-        output = Buffer.concat([Buffer.from(output), ...additions]);
-      }
+      const mutation = applyRecordChanges(original, fields, recordLength, dataEncoding, delimiterLength, message.records as RecordChange[]);
       await vscode.workspace.fs.writeFile(vscode.Uri.file(`${dataUri.fsPath}.bak`), original);
-      await vscode.workspace.fs.writeFile(dataUri, output);
-      totalRecords += newRecords.length;
-      panel.webview.postMessage({ saved: true, added: newRecords.length, total: totalRecords });
+      await vscode.workspace.fs.writeFile(dataUri, mutation.bytes);
+      totalRecords += mutation.addedRecords;
+      panel.webview.postMessage({ saved: true, added: mutation.addedRecords, total: totalRecords });
       vscode.window.showInformationMessage(`${message.records.length} registro(s) guardado(s).`);
     } catch (error) {
       vscode.window.showErrorMessage(`No se pudo guardar el registro: ${error instanceof Error ? error.message : String(error)}`);
