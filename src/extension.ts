@@ -9,6 +9,8 @@ import { applyRecordChanges, RecordChange } from './recordMutation';
 import { DataEncoding, encodeText, normalizeDataEncoding } from './dataEncoding';
 import { generateFromOracle, manageOracleProfiles } from './oracleGenerator';
 import { detectRecordDelimiter, detectRecordLayout, readRecordIndexes, readRecordPage } from './recordFile';
+import { escapeHtml } from './webviewHtml';
+import { isSidebarMessage } from './webviewProtocol';
 
 type ProblemSeverity = 'error' | 'warning';
 interface RecordProblem { row: number; field: string; fieldIndex: number; message: string; severity: ProblemSeverity; }
@@ -30,7 +32,9 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
     this.view = view;
     view.webview.options = { enableScripts: true };
     view.webview.html = this.render(view.webview);
-    view.webview.onDidReceiveMessage(async message => {
+    view.webview.onDidReceiveMessage(async rawMessage => {
+      if (!isSidebarMessage(rawMessage)) return;
+      const message = rawMessage;
       if (message.command === 'selectData') await this.selectData();
       if (message.command === 'selectCopybook') await this.selectCopybook();
       if (message.command === 'openPreview') await this.openPreview();
@@ -1109,7 +1113,5 @@ async function selectFileUri(placeHolder: string): Promise<vscode.Uri | undefine
   const files = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Seleccionar fichero', title: placeHolder });
   return files?.[0];
 }
-
-function escapeHtml(value: string): string { return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 
 export function deactivate(): void {}
