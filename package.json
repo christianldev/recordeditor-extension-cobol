@@ -22,6 +22,7 @@
     "onCommand=recordEditor.openStructuredPreview",
     "onCommand=recordEditor.selectDataEncoding",
     "onCommand=recordEditor.openProblemLocation",
+    "onCommand=recordEditor.associateCopybook",
     "onCommand=recordEditor.validateFile",
     "onCommand=recordEditor.scanCharacters"
     ,"onCommand=recordEditor.generateFromOracle"
@@ -136,7 +137,9 @@
         "recordEditor.copybookAssociations": {
           "type": "object",
           "default": {},
-          "description": "Asociaciones entre ficheros de datos y copybooks guardadas por proyecto."
+          "scope": "resource",
+          "additionalProperties": { "type": "string" },
+          "description": "Perfiles automáticos fichero de datos ↔ copybook, guardados con rutas relativas por proyecto."
         },
         "recordEditor.oracleProfiles": {
           "type": "array",

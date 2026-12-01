@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { Buffer } from 'node:buffer';
-import { basename, dirname, extname, join, relative, resolve as resolvePath, sep } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { open as openFile, stat as statFile } from 'node:fs/promises';
 import { parseCopybook } from './copybookParser';
 import { decodeCopybookText, parseCopybookWithCopies } from './copybookLoader';
@@ -15,6 +15,7 @@ import { renderSidebarHtml } from './sidebarHtml';
 import { renderCreateFilePanelHtml } from './createFilePanelHtml';
 import { renderStructuredPanelV4, StructuredCell } from './structuredEditorPanel';
 import { safeReplaceFile } from './safeFileWriter';
+import { associationKey, copybookMatchScore, isExactCopybookMatch, resolveStoredCopybookPath, storedCopybookPath } from './copybookAssociation';
 
 type ProblemSeverity = 'error' | 'warning';
 interface RecordProblem { row: number; field: string; fieldIndex: number; message: string; severity: ProblemSeverity; }
@@ -61,6 +62,7 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
     });
     if (files?.[0]) {
       this.dataUri = files[0];
+      this.copybookUri = await resolveCopybook(this.dataUri);
       this.update();
     }
   }
@@ -77,6 +79,7 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
     });
     if (files?.[0]) {
       this.copybookUri = files[0];
+      if (this.dataUri) await saveCopybookAssociation(this.dataUri, this.copybookUri);
       this.update();
     }
   }
@@ -86,10 +89,9 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
       vscode.window.showWarningMessage('Selecciona primero el fichero de datos.');
       return;
     }
-    if (!this.copybookUri) {
-      vscode.window.showWarningMessage('Selecciona primero el copybook.');
-      return;
-    }
+    this.copybookUri ??= await resolveCopybook(this.dataUri);
+    if (!this.copybookUri) return;
+    await saveCopybookAssociation(this.dataUri, this.copybookUri);
     await openStructuredPreviewForFiles(this.dataUri, this.copybookUri);
   }
 
@@ -234,30 +236,35 @@ async function associateCopybook(): Promise<void> {
   if (!dataUri) return;
   const copybookUri = await chooseCopybook(dataUri);
   if (copybookUri) {
-    await saveCopybookAssociation(dataUri, copybookUri);
     vscode.window.showInformationMessage(`Copybook asociado: ${basename(copybookUri.fsPath)}`);
   }
 }
 
 async function resolveCopybook(dataUri: vscode.Uri): Promise<vscode.Uri | undefined> {
-  const associations = vscode.workspace.getConfiguration('recordEditor').get<Record<string, string>>('copybookAssociations', {});
-  const key = associationKey(dataUri);
+  const folder = vscode.workspace.getWorkspaceFolder(dataUri);
+  const config = vscode.workspace.getConfiguration('recordEditor', dataUri);
+  const associations = config.get<Record<string, string>>('copybookAssociations', {});
+  const key = associationKey(dataUri.fsPath, folder?.uri.fsPath);
   const configured = associations[key];
   if (configured) {
-    const configuredPath = vscode.workspace.workspaceFolders?.[0]
-      ? resolvePath(vscode.workspace.workspaceFolders[0].uri.fsPath, configured)
-      : configured;
+    const configuredPath = resolveStoredCopybookPath(configured, folder?.uri.fsPath);
     try { await statFile(configuredPath); return vscode.Uri.file(configuredPath); }
-    catch { vscode.window.showWarningMessage(`La asociación guardada ya no existe: ${configured}`); }
+    catch {
+      const { [key]: _missing, ...remaining } = associations;
+      await updateCopybookAssociations(config, dataUri, remaining);
+      vscode.window.showWarningMessage(`La asociación guardada ya no existe: ${configured}`);
+    }
   }
   return chooseCopybook(dataUri);
 }
 
 async function chooseCopybook(dataUri: vscode.Uri): Promise<vscode.Uri | undefined> {
   const candidates = await findCopybooks(dataUri);
-  const dataName = basename(dataUri.fsPath).toLowerCase();
-  const exact = candidates.find(candidate => basename(candidate.fsPath).toLowerCase().replace(/\.(cbl|cob|cpy|copybook)$/i, '') === dataName);
-  if (exact) { await saveCopybookAssociation(dataUri, exact); return exact; }
+  const exact = candidates.filter(candidate => isExactCopybookMatch(candidate.fsPath, dataUri.fsPath));
+  if (exact.length === 1 || (exact.length > 1 && copybookMatchScore(exact[0].fsPath, dataUri.fsPath) > copybookMatchScore(exact[1].fsPath, dataUri.fsPath))) {
+    await saveCopybookAssociation(dataUri, exact[0]);
+    return exact[0];
+  }
 
   const items = candidates.map(candidate => ({ label: basename(candidate.fsPath), description: candidate.fsPath, uri: candidate }));
   items.push({ label: '$(folder-opened) Seleccionar otro copybook...', description: 'Abrir selector de archivos', uri: vscode.Uri.parse('record-editor://select') });
@@ -275,18 +282,7 @@ async function findCopybooks(dataUri: vscode.Uri): Promise<vscode.Uri[]> {
     vscode.workspace.findFiles('**/*', exclude, 1000)
   ]);
   const files = [...new Map([...knownCopybooks, ...extensionlessFiles.filter(uri => !extname(uri.fsPath) && uri.fsPath.toLowerCase() !== dataUri.fsPath.toLowerCase())].map(uri => [uri.toString(), uri])).values()];
-  const dataBase = basename(dataUri.fsPath).toLowerCase();
-  return files.sort((left, right) => copybookScore(right, dataBase, dataUri) - copybookScore(left, dataBase, dataUri)).slice(0, 30);
-}
-
-function copybookScore(uri: vscode.Uri, dataBase: string, dataUri: vscode.Uri): number {
-  const name = basename(uri.fsPath).toLowerCase();
-  const stem = name.replace(/\.(cbl|cob|cpy|copybook)$/i, '');
-  let score = 0;
-  if (name === dataBase || stem === dataBase) score += 100;
-  if (stem.includes(dataBase) || dataBase.includes(stem)) score += 50;
-  if (relative(resolvePath(dataUri.fsPath, '..'), uri.fsPath).split(sep).length === 1) score += 20;
-  return score;
+  return files.sort((left, right) => copybookMatchScore(right.fsPath, dataUri.fsPath) - copybookMatchScore(left.fsPath, dataUri.fsPath)).slice(0, 30);
 }
 
 async function manualCopybookSelection(): Promise<vscode.Uri | undefined> {
@@ -295,17 +291,20 @@ async function manualCopybookSelection(): Promise<vscode.Uri | undefined> {
 }
 
 async function saveCopybookAssociation(dataUri: vscode.Uri, copybookUri: vscode.Uri): Promise<void> {
-  const config = vscode.workspace.getConfiguration('recordEditor');
+  const folder = vscode.workspace.getWorkspaceFolder(dataUri);
+  const config = vscode.workspace.getConfiguration('recordEditor', dataUri);
   const associations = config.get<Record<string, string>>('copybookAssociations', {});
-  const key = associationKey(dataUri);
-  const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  const value = folder ? relative(folder, copybookUri.fsPath).replace(/\\/g, '/') : copybookUri.fsPath;
-  await config.update('copybookAssociations', { ...associations, [key]: value }, folder ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global);
+  const key = associationKey(dataUri.fsPath, folder?.uri.fsPath);
+  const value = storedCopybookPath(copybookUri.fsPath, folder?.uri.fsPath);
+  await updateCopybookAssociations(config, dataUri, { ...associations, [key]: value });
 }
 
-function associationKey(dataUri: vscode.Uri): string {
-  const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  return (folder ? relative(folder, dataUri.fsPath) : basename(dataUri.fsPath)).replace(/\\/g, '/');
+async function updateCopybookAssociations(config: vscode.WorkspaceConfiguration, dataUri: vscode.Uri, associations: Record<string, string>): Promise<void> {
+  const folder = vscode.workspace.getWorkspaceFolder(dataUri);
+  const target = folder && (vscode.workspace.workspaceFolders?.length ?? 0) > 1
+    ? vscode.ConfigurationTarget.WorkspaceFolder
+    : folder ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  await config.update('copybookAssociations', associations, target);
 }
 
 async function openStructuredPreview(): Promise<void> {
@@ -728,10 +727,10 @@ function publishProblems(dataUri: vscode.Uri, copybookUri: vscode.Uri, fields: R
 async function validateFile(): Promise<void> {
   const dataDocument = await selectDocument('Selecciona el fichero de datos');
   if (!dataDocument) return;
-  const copybook = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Seleccionar copybook' });
-  if (!copybook?.[0]) return;
-  const copybookDocument = await vscode.workspace.openTextDocument(copybook[0]);
-  const fields = parseCopybookWithCopies(copybook[0].fsPath, copybookDocument.getText());
+  const copybookUri = await resolveCopybook(dataDocument.uri);
+  if (!copybookUri) return;
+  const copybookDocument = await vscode.workspace.openTextDocument(copybookUri);
+  const fields = parseCopybookWithCopies(copybookUri.fsPath, copybookDocument.getText());
   if (!fields.length) { vscode.window.showWarningMessage('No se encontraron campos elementales compatibles en el copybook.'); return; }
   const recordLength = fields.reduce((max, field) => Math.max(max, field.start + field.length), 0);
   const records = dataDocument.getText().split(/\r?\n/).filter(Boolean);
@@ -744,7 +743,7 @@ async function validateFile(): Promise<void> {
     }
     if (record.length < recordLength) issues.push({ row, field: 'REGISTRO', fieldIndex: 0, message: `registro mas corto que la longitud esperada (${recordLength})`, severity: 'warning' });
   });
-  publishProblems(dataDocument.uri, copybook[0], fields, records.map((_record, row) => row), issues);
+  publishProblems(dataDocument.uri, copybookUri, fields, records.map((_record, row) => row), issues);
   const errors = issues.filter(issue => issue.severity === 'error').length;
   const warnings = issues.length - errors;
   if (issues.length) vscode.window.showWarningMessage(`Validacion finalizada: ${errors} error(es) y ${warnings} advertencia(s). Revisa Problems.`);

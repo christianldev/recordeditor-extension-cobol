@@ -9,10 +9,23 @@ import { decodeRecord, encodeRecord, validateRecordValues } from './recordDecode
 import { applyRecordChanges, writableValueIndexes } from './recordMutation';
 import { detectRecordLayout, readRecordPage } from './recordFile';
 import { safeReplaceFile } from './safeFileWriter';
+import { associationKey, copybookMatchScore, isExactCopybookMatch, resolveStoredCopybookPath, storedCopybookPath } from './copybookAssociation';
 
 test('copybookLoader decodifica BOM UTF-16LE', () => {
   const bytes = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('01 CAMPO PIC X(3).', 'utf16le')]);
   assert.equal(decodeCopybookText(bytes), '01 CAMPO PIC X(3).');
+});
+
+test('copybookAssociation guarda perfiles relativos y detecta nombres equivalentes', () => {
+  const root = join('C:', 'proyecto');
+  const data = join(root, 'datos', 'clientes.dat');
+  const copybook = join(root, 'copybooks', 'clientes.cpy');
+  assert.equal(associationKey(data, root).replace(/\\/g, '/'), 'datos/clientes.dat');
+  const stored = storedCopybookPath(copybook, root);
+  assert.equal(stored.replace(/\\/g, '/'), 'copybooks/clientes.cpy');
+  assert.equal(resolveStoredCopybookPath(stored, root), copybook);
+  assert.equal(isExactCopybookMatch(copybook, data), true);
+  assert.ok(copybookMatchScore(copybook, data) > copybookMatchScore(join(root, 'otro.cpy'), data));
 });
 
 test('recordDecoder codifica y decodifica DISPLAY y COMP-3', () => {
