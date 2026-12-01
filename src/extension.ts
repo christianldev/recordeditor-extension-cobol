@@ -14,6 +14,7 @@ import { isSidebarMessage } from './webviewProtocol';
 import { renderSidebarHtml } from './sidebarHtml';
 import { renderCreateFilePanelHtml } from './createFilePanelHtml';
 import { renderStructuredPanelV4, StructuredCell } from './structuredEditorPanel';
+import { safeReplaceFile } from './safeFileWriter';
 
 type ProblemSeverity = 'error' | 'warning';
 interface RecordProblem { row: number; field: string; fieldIndex: number; message: string; severity: ProblemSeverity; }
@@ -497,11 +498,10 @@ async function openStructuredPreviewForFiles(dataUri: vscode.Uri, copybookUri: v
       }
       const original = await vscode.workspace.fs.readFile(dataUri);
       const mutation = applyRecordChanges(original, fields, recordLength, dataEncoding, delimiterLength, message.records as RecordChange[]);
-      await vscode.workspace.fs.writeFile(vscode.Uri.file(`${dataUri.fsPath}.bak`), original);
-      await vscode.workspace.fs.writeFile(dataUri, mutation.bytes);
+      const saved = await safeReplaceFile(dataUri.fsPath, mutation.bytes, original);
       totalRecords += mutation.addedRecords;
       panel.webview.postMessage({ saved: true, added: mutation.addedRecords, total: totalRecords });
-      vscode.window.showInformationMessage(`${message.records.length} registro(s) guardado(s).`);
+      vscode.window.showInformationMessage(`${message.records.length} registro(s) guardado(s). Backup: ${basename(saved.backupPath)}.`);
     } catch (error) {
       vscode.window.showErrorMessage(`No se pudo guardar el registro: ${error instanceof Error ? error.message : String(error)}`);
     }
