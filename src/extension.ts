@@ -11,6 +11,7 @@ import { generateFromOracle, manageOracleProfiles } from './oracleGenerator';
 import { detectRecordDelimiter, detectRecordLayout, readRecordIndexes, readRecordPage } from './recordFile';
 import { escapeHtml } from './webviewHtml';
 import { isSidebarMessage } from './webviewProtocol';
+import { renderSidebarHtml } from './sidebarHtml';
 
 type ProblemSeverity = 'error' | 'warning';
 interface RecordProblem { row: number; field: string; fieldIndex: number; message: string; severity: ProblemSeverity; }
@@ -101,7 +102,8 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
     if (this.view) this.view.webview.html = this.render(this.view.webview);
   }
 
-  private render(webview: vscode.Webview): string {
+  /** Conservado temporalmente para comparar la migración visual de la barra lateral. */
+  private renderLegacy(webview: vscode.Webview): string {
     const dataName = this.dataUri ? basename(this.dataUri.fsPath) : 'No seleccionado';
     const copybookName = this.copybookUri ? basename(this.copybookUri.fsPath) : 'No seleccionado';
     const dataReady = this.dataUri ? 'ready' : '';
@@ -182,6 +184,14 @@ class RecordEditorViewProvider implements vscode.WebviewViewProvider {
         </script>
       </body>
       </html>`;
+  }
+
+  private render(webview: vscode.Webview): string {
+    return renderSidebarHtml({
+      dataPath: this.dataUri?.fsPath,
+      copybookPath: this.copybookUri?.fsPath,
+      cspSource: webview.cspSource
+    });
   }
 }
 
